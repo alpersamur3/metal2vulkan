@@ -27,6 +27,7 @@ mod d3d11;
 mod depth_stencil;
 mod device;
 mod dgc;
+mod driver_guard;
 mod encoder;
 mod error;
 mod event;
