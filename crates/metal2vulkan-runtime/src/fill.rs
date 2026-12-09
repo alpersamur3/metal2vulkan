@@ -13,6 +13,50 @@ use ash::vk;
 /// so that [`zero_regions`] copies a texture of Metal's widest in bands of whole rows.
 pub(crate) const ZEROS: u64 = 64 << 10;
 
+/// The boundary a skipped fill starts on, and the size it is below ([`skipped`]).
+const SKIP_UNIT: u64 = 64 << 10;
+
+/// Whether a `vkCmdFillBuffer` of `size` bytes at `offset` writes nothing on a driver whose
+/// fills skip ([`Core::fill_skips`]): one that starts on a multiple of 64 KiB past the buffer's
+/// start and is shorter than 64 KiB. **Measured** on an Adreno 840 (Qualcomm's driver
+/// 0x8034a003, Vulkan 1.4.295, Android 16, 2026-12-08) by a program of plain Vulkan calls on a
+/// 1 MiB buffer, bound at 0, 4 KiB and 64 KiB of its memory alike: of 177 fills, of 4 bytes to
+/// 128 KiB at 18 offsets, the 36 of this form wrote nothing and every other wrote its range;
+/// `vkCmdUpdateBuffer` and `vkCmdCopyBuffer` of the same ranges wrote every one.
+pub(crate) fn skipped(offset: u64, size: u64) -> bool {
+    offset != 0 && offset.is_multiple_of(SKIP_UNIT) && size < SKIP_UNIT
+}
+
+/// Records `value` in every byte of the whole 4-byte words `offset..offset + size` of `buffer`:
+/// one `vkCmdFillBuffer`, or, where the driver's fill of that range writes nothing (`skips` and
+/// [`skipped`]), one `vkCmdUpdateBuffer` of the bytes, which is at most 64 KiB there, the most
+/// the command takes.
+///
+/// # Safety
+///
+/// `command` is recording outside a render pass; `buffer` has transfer-destination usage, and
+/// `offset..offset + size`, whole words, lies in it.
+pub(crate) unsafe fn words(
+    device: &ash::Device,
+    command: vk::CommandBuffer,
+    skips: bool,
+    buffer: vk::Buffer,
+    offset: u64,
+    size: u64,
+    value: u8,
+) {
+    // SAFETY: the caller's contract; an update's bytes are within the command's 64 KiB.
+    unsafe {
+        match skips && skipped(offset, size) {
+            true => device.cmd_update_buffer(command, buffer, offset, &vec![value; size as usize]),
+            false => {
+                let word = u32::from_ne_bytes([value; 4]);
+                device.cmd_fill_buffer(command, buffer, offset, size, word);
+            }
+        }
+    }
+}
+
 /// The commands that zero `offset..end`: a fill of the whole 4-byte words inside the range, and
 /// copies from the zero source for the bytes outside them (a fill writes whole words only).
 #[derive(Debug, PartialEq, Eq)]
@@ -57,7 +101,8 @@ pub(crate) fn zeros_for(core: &Core, offset: u64, end: u64) -> Result<Option<vk:
     }
 }
 
-/// Records the commands that zero `offset..end` of `buffer` into `command`.
+/// Records the commands that zero `offset..end` of `buffer` into `command`, the fill as the
+/// driver takes it (`skips`, [`words`]).
 ///
 /// # Safety
 ///
@@ -66,6 +111,7 @@ pub(crate) fn zeros_for(core: &Core, offset: u64, end: u64) -> Result<Option<vk:
 pub(crate) unsafe fn record(
     device: &ash::Device,
     command: vk::CommandBuffer,
+    skips: bool,
     zeros: Option<vk::Buffer>,
     buffer: vk::Buffer,
     offset: u64,
@@ -84,7 +130,7 @@ pub(crate) unsafe fn record(
     // SAFETY: the caller's contract.
     unsafe {
         if let Some((start, end)) = plan.fill {
-            device.cmd_fill_buffer(command, buffer, start, end - start, 0);
+            words(device, command, skips, buffer, start, end - start, 0);
         }
         if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
             device.cmd_copy_buffer(command, zeros, buffer, &copies);

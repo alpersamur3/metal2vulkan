@@ -966,8 +966,9 @@ impl BlitCommandEncoder {
     }
 
     /// `fillBuffer:range:value:`: `value` in every byte of `range` of `buffer`, one
-    /// `vkCmdFillBuffer` of the byte four times over in each word. The command buffer keeps the
-    /// buffer until it retires.
+    /// `vkCmdFillBuffer` of the byte four times over in each word, or one `vkCmdUpdateBuffer` of
+    /// the bytes where the driver's fill of that range writes nothing (`crate::fill::words`). The
+    /// command buffer keeps the buffer until it retires.
     ///
     /// Err: [`Refusal::OtherDevice`] for another device's buffer; [`Refusal::FillRange`] for an
     /// empty range or one past the buffer's end; [`Gap::FillAlignment`] for a range that does not
@@ -1019,12 +1020,14 @@ impl BlitCommandEncoder {
                 command,
                 &vk::DependencyInfo::default().memory_barriers(&earlier),
             );
-            device.cmd_fill_buffer(
+            crate::fill::words(
+                device,
                 command,
+                core.fill_skips(),
                 vk_buffer,
                 offset,
                 length,
-                u32::from_ne_bytes([value; 4]),
+                value,
             );
             device.cmd_pipeline_barrier2(
                 command,

@@ -266,6 +266,9 @@ pub(crate) struct Core {
     /// requirements allow.
     pub(crate) device_local: u32,
     unified_memory: bool,
+    /// Whether the driver's `vkCmdFillBuffer` writes nothing for some ranges
+    /// ([`Core::fill_skips`]).
+    fill_skips: bool,
     pub(crate) counters: Counters,
     /// What the device's timestamps count.
     pub(crate) ticks: Ticks,
@@ -941,6 +944,9 @@ impl Device {
             arena_budget: crate::arena::budget(&capabilities.memory, max_block_len),
             max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
         };
+        // Qualcomm's driver, every version: the one measured is the only one known, and a fill
+        // recorded the other way writes the same bytes on a driver without the fault.
+        let fill_skips = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
         let resolve_modes = ResolveModes {
             depth: vulkan12.supported_depth_resolve_modes,
             stencil: vulkan12.supported_stencil_resolve_modes,
@@ -978,6 +984,7 @@ impl Device {
             coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
             device_local,
             unified_memory,
+            fill_skips,
             counters,
             ticks,
             calibrated,
@@ -2029,6 +2036,14 @@ impl Core {
     /// its own ([`Device::new_heap_texture`]).
     pub(crate) fn unified_memory(&self) -> bool {
         self.unified_memory
+    }
+
+    /// Whether the driver's `vkCmdFillBuffer` writes nothing for a range that starts on a
+    /// multiple of 64 KiB past the buffer's start and is shorter than 64 KiB
+    /// (`crate::fill::skipped`, where it was measured): Qualcomm's driver. The runtime's fills of
+    /// such a range are recorded as updates there (`crate::fill::words`).
+    pub(crate) fn fill_skips(&self) -> bool {
+        self.fill_skips
     }
 
     /// A block of `class` for `len` bytes ([`Pool::take`]).

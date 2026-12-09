@@ -13,9 +13,31 @@
 //! outside its buffers, and that
 //! teardown frees everything with the gauges at zero.
 
-use crate::fill::{plan, Plan};
+use crate::fill::{plan, skipped, Plan};
 use crate::memory::{base_align, idle_due, round, IDLE_AGE_NANOS};
 use crate::{Error, Limit};
+
+/// The fills Qualcomm's driver skips (`crate::fill::skipped`): those that start on a multiple of
+/// 64 KiB past the buffer's start and are shorter than 64 KiB, each within the 64 KiB an update
+/// takes.
+#[test]
+fn a_skipped_fill_starts_on_a_later_64_kib_boundary_and_is_shorter_than_64_kib() {
+    const UNIT: u64 = 64 << 10;
+    for offset in [UNIT, 2 * UNIT, 15 * UNIT, 1 << 30] {
+        for size in [4, 64, 4096, UNIT - 4] {
+            assert!(skipped(offset, size), "{offset:#x}+{size:#x}");
+        }
+        for size in [UNIT, UNIT + 4, 2 * UNIT] {
+            assert!(!skipped(offset, size), "{offset:#x}+{size:#x}");
+        }
+    }
+    // The buffer's start, and every offset off a boundary.
+    for offset in [0, 4, 4096, UNIT - 4, UNIT + 4, UNIT + 4096, 2 * UNIT - 4] {
+        for size in [4, 64, 4096, UNIT - 4, UNIT, 2 * UNIT] {
+            assert!(!skipped(offset, size), "{offset:#x}+{size:#x}");
+        }
+    }
+}
 
 #[test]
 fn a_zero_fill_fills_whole_words_and_copies_the_bytes_outside_them() {
