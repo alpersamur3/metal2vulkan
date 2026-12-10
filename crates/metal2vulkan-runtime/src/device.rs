@@ -279,6 +279,10 @@ pub(crate) struct Core {
     /// pipeline of a state whose functions can read a texture, which takes the loop's colour flag
     /// at the state's make (`crate::render::Draws::reads_textures`).
     pub(crate) feedback_loop: bool,
+    /// `floor::Capabilities::raster_order`: a pass of the own inputs form takes the
+    /// rasterization-order flag on its subpass, and its pipelines the matching colour-blend flag,
+    /// so a draw's reads answer its own earlier fragments as Metal's do.
+    pub(crate) raster_order: bool,
     /// Without the loop, every pass renders through a render pass object (`crate::render_pass`):
     /// the render pass objects the device keeps.
     pub(crate) render_passes: crate::render_pass::RenderPasses,
@@ -677,6 +681,7 @@ impl Device {
             mut portability,
             mut feedback_loop,
             mut divisor,
+            mut raster_order,
             mut border_swizzle,
             mut linear_attachment,
             mut fault,
@@ -733,6 +738,9 @@ impl Device {
         }
         if capabilities.feedback_loop {
             features = features.push_next(&mut feedback_loop);
+        }
+        if capabilities.raster_order {
+            features = features.push_next(&mut raster_order);
         }
         if enabled(ash::khr::vertex_attribute_divisor::NAME)
             || enabled(ash::ext::vertex_attribute_divisor::NAME)
@@ -989,6 +997,7 @@ impl Device {
             ticks,
             calibrated,
             feedback_loop: capabilities.feedback_loop,
+            raster_order: capabilities.raster_order,
             render_passes,
             fault,
             mesh,

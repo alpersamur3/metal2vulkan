@@ -2850,6 +2850,15 @@ impl RenderCompiled {
         if let Some(op) = fixed.logic_op {
             blend = blend.logic_op_enable(true).logic_op(op);
         }
+        // Of the own inputs form on a device with the rasterization-order feature: the flag its
+        // subpass's matches (`crate::render_pass`), under which a fragment's colour read answers
+        // every earlier fragment of its own draw that covers its pixel, as Metal's does.
+        let ordered_blend = inputs && self.bare.is_some() && core.raster_order;
+        if ordered_blend {
+            blend = blend.flags(
+                vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT,
+            );
+        }
         // A state without rasterization takes its discard as dynamic state, which the encoder sets
         // at each bind: a static discard would leave the fragment shader and output state out of
         // the pipeline, its attachment formats and the dynamic depth, stencil and blend state above

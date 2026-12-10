@@ -235,6 +235,16 @@ impl Shape {
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
             .color_attachments(&colors)
             .input_attachments(&inputs);
+        // With the rasterization-order feature, the own inputs form's subpass orders a fragment's
+        // colour read after every earlier fragment of its own draw that covers its pixel, as Metal
+        // orders them in primitive order; the pipelines of such a pass take the matching
+        // colour-blend flag (`crate::render`). Vulkan then asks for no self-dependency.
+        let ordered = self.inputs.is_some() && core.raster_order;
+        if ordered {
+            subpass = subpass.flags(
+                vk::SubpassDescriptionFlags::RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_EXT,
+            );
+        }
         if !resolves.is_empty() {
             subpass = subpass.resolve_attachments(&resolves);
         }
