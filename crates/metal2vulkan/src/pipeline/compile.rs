@@ -2492,7 +2492,7 @@ pub(crate) fn fragment_inputs(
         d.texture_write_rounding_mode,
     );
     out.extended_unorm_colors =
-        crate::pipeline::color_writes::extended_unorm_colors(d.color_attachments);
+        crate::pipeline::color_writes::extended_unorm_colors(d.color_attachments, p);
     out.word_colors =
         crate::pipeline::color_writes::word_colors(d.color_attachments, d.alpha_to_coverage, p);
     if v.input_attachments {

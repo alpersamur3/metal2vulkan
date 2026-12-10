@@ -122,7 +122,7 @@ fn every_factor_pair_and_operation_is_classified_at_the_corners() {
                         let refused = op == BlendOperation::ReverseSubtract
                             || (op != BlendOperation::Min
                                 && op != BlendOperation::Max
-                                && (!folds(pf, src) || read(pf, dst, false).is_none()));
+                                && (!folds(pf, src) || read(pf, dst, false, false).is_none()));
                         assert!(refused, "{what}: uncovered");
                         counted[0] += 1;
                         continue;
@@ -342,4 +342,79 @@ fn two_plane_blends_split_between_the_planes() {
     }
     let e = plane_blend(&two_plane(F::One, F::Source1Alpha, O::Add), &p).expect_err("second");
     assert!(two_plane_refusal(&e), "{e}");
+}
+
+/// Multi-attachment `BGR10_XR` (and any profile without `dualSrcBlend`) falls back to reading
+/// source-alpha destination factors from output 0's alpha lane (`SRC_ALPHA` /
+/// `ONE_MINUS_SRC_ALPHA`, `lanes == None`), avoiding `MaxFragmentDualSrcAttachments` refusals
+/// while single-attachment `BGR10_XR` on a dual-source profile keeps its dual-source path.
+#[test]
+fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
+    use vk::BlendFactor as V;
+    use BlendFactor as F;
+    use BlendOperation as O;
+
+    let p = crate::pipeline::testing::profile("moltenvk-m3").expect("profile");
+    assert!(p.fields().fragment.dual_src_blend);
+    assert_eq!(p.fields().limits.max_fragment_dual_src_attachments, 1);
+
+    let mut bgr = ColorAttachmentDescriptor::new(PixelFormat::BGR10XR);
+    bgr.blending_enabled = true;
+    bgr.source_rgb_blend_factor = F::One;
+    bgr.destination_rgb_blend_factor = F::OneMinusSourceAlpha;
+    bgr.rgb_blend_operation = O::Add;
+    bgr.source_alpha_blend_factor = F::One;
+    bgr.destination_alpha_blend_factor = F::OneMinusSourceAlpha;
+    bgr.alpha_blend_operation = O::Add;
+
+    // Single BGR10_XR attachment on a dual-source profile keeps dual-source blending.
+    let single = [Some(bgr)];
+    assert!(!bgr10_uses_first_alpha(0, &single, &p));
+
+    // Three-attachment pass (e.g. CoreGraphics [BGR10_XR, RGBA16Float, R32Float]) exceeds
+    // max_dual_src_attachments = 1 and switches to first_alpha.
+    let three = [
+        Some(bgr),
+        Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float)),
+        Some(ColorAttachmentDescriptor::new(PixelFormat::R32Float)),
+    ];
+    assert!(bgr10_uses_first_alpha(0, &three, &p));
+
+    for (name, dst_f, want_dst) in [
+        ("source-over", F::OneMinusSourceAlpha, V::ONE_MINUS_SRC_ALPHA),
+        ("dst-in", F::SourceAlpha, V::SRC_ALPHA),
+    ] {
+        let mut c = bgr;
+        c.destination_rgb_blend_factor = dst_f;
+        let b = extended_blend_for(&c, true, &p)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .unwrap_or_else(|| panic!("{name}: a blend"));
+        assert_eq!(
+            (
+                b.state.src_color,
+                b.state.dst_color,
+                b.state.src_alpha,
+                b.state.dst_alpha,
+                b.state.alpha_op,
+            ),
+            (V::ONE, want_dst, V::ONE, V::ONE_MINUS_SRC_ALPHA, vk::BlendOp::ADD),
+            "{name}"
+        );
+        assert!(!b.state.reads_second_output(), "{name}");
+        assert_eq!(b.lanes, None, "{name}");
+    }
+
+    // Without dual_src_blend, even a single BGR10_XR attachment uses first_alpha and succeeds.
+    let floor = crate::pipeline::testing::profile_without(
+        "runtime-floor",
+        &[VkFeature::DualSrcBlend],
+    )
+    .expect("profile");
+    assert!(!floor.fields().fragment.dual_src_blend);
+    assert!(bgr10_uses_first_alpha(0, &single, &floor));
+    let b = extended_blend_for(&bgr, true, &floor)
+        .expect("no dual_src_blend")
+        .expect("a blend");
+    assert_eq!(b.lanes, None);
+    assert!(!b.state.reads_second_output());
 }

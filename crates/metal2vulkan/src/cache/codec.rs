@@ -1135,7 +1135,7 @@ codec_struct! {
     DepthCompares { samplers, clamped }
     WordField { shift, bits }
     ExtendedRangeColor { form, blended, nearest_even }
-    ExtendedUnormColor { pixel_format, blend, plane }
+    ExtendedUnormColor { pixel_format, blend, plane, first_alpha }
     ExtendedUnormBlend {
         source_rgb, destination_rgb, rgb_operation, source_alpha, destination_alpha,
         alpha_operation,

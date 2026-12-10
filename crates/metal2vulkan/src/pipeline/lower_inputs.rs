@@ -849,6 +849,12 @@ pub struct ExtendedUnormColor {
     /// (`lower::stage_io::extended_unorm_color`): `None` for every other format.
     #[cfg_attr(feature = "serde", serde(default))]
     pub plane: Option<u32>,
+    /// Whether a blended `BGR10_XR` output writes the clamped source alpha in its first output's
+    /// alpha lane (`SRC_ALPHA` / `ONE_MINUS_SRC_ALPHA`) instead of synthesizing a dual-source
+    /// second output (`SRC1_ALPHA`), used when the pipeline shape cannot take dual-source
+    /// blending (`pipeline::extended_blend::bgr10_uses_first_alpha`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub first_alpha: bool,
 }
 
 impl ExtendedUnormColor {
@@ -858,6 +864,7 @@ impl ExtendedUnormColor {
             pixel_format,
             blend: None,
             plane: None,
+            first_alpha: false,
         }
     }
 
@@ -874,6 +881,15 @@ impl ExtendedUnormColor {
     pub fn with_blend(self, blend: ExtendedUnormBlend) -> ExtendedUnormColor {
         ExtendedUnormColor {
             blend: Some(blend),
+            ..self
+        }
+    }
+
+    /// This write placing clamped source alpha in its first output's alpha lane
+    /// ([`ExtendedUnormColor::first_alpha`]).
+    pub fn with_first_alpha(self, first_alpha: bool) -> ExtendedUnormColor {
+        ExtendedUnormColor {
+            first_alpha,
             ..self
         }
     }

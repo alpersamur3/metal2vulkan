@@ -161,6 +161,11 @@ pub(super) fn encode(
             }
         };
     }
+    // `BGR10_XR` avoiding dual-source blending: carry the clamped source alpha in output 0's
+    // alpha lane so Vulkan's `SRC_ALPHA` / `ONE_MINUS_SRC_ALPHA` blend reads it directly.
+    if blended && e.first_alpha {
+        return fb.vector_shuffle(fractions, v, &[0, 1, 2, 7]);
+    }
     let one = per_lane_f(fb, [1.0; 4])?;
     fb.vector_shuffle(fractions, one, &[0, 1, 2, 7])
 }

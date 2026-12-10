@@ -293,7 +293,7 @@ pub(crate) fn check(
     });
     if writes_hold(fragment, colors, (alpha_to_coverage, rounding), p)
         && wanted_extended_range(fragment, colors, rounding) == io.extended_range_colors
-        && wanted_extended_unorm(fragment, colors) == io.extended_unorm_colors
+        && wanted_extended_unorm(fragment, colors, p) == io.extended_unorm_colors
         && wanted_word_colors(fragment, colors, alpha_to_coverage, p) == io.word_colors
         && wanted_rotated(fragment, colors, p) == io.rotated_colors
         && wanted_alpha_in_red(fragment, colors, p) == io.alpha_in_red_colors
@@ -342,6 +342,7 @@ pub(crate) fn extended_unorm_blended(c: &ColorAttachmentDescriptor) -> bool {
 /// with its alpha plane's Vulkan color attachment (`metal::format::second_plane_attachments`).
 pub(crate) fn extended_unorm_colors(
     colors: &[Option<ColorAttachmentDescriptor>],
+    p: &DeviceProfile,
 ) -> BTreeMap<u32, ExtendedUnormColor> {
     let formats: Vec<Option<metal::PixelFormat>> =
         colors.iter().map(|c| c.map(|c| c.pixel_format)).collect();
@@ -365,6 +366,9 @@ pub(crate) fn extended_unorm_colors(
                 Some(&plane) => write.with_plane(plane),
                 None => write,
             };
+            let first_alpha =
+                crate::pipeline::extended_blend::bgr10_first_alpha_blend(i as u32, colors, p);
+            let write = write.with_first_alpha(first_alpha);
             Some((i as u32, write))
         })
         .collect()
@@ -378,9 +382,10 @@ pub(crate) fn extended_unorm_colors(
 pub(crate) fn wanted_extended_unorm(
     fragment: &FunctionArtifact,
     colors: &[Option<ColorAttachmentDescriptor>],
+    p: &DeviceProfile,
 ) -> BTreeMap<u32, ExtendedUnormColor> {
     let used: BTreeSet<u32> = written(fragment).chain(fetched(fragment)).collect();
-    let mut out = extended_unorm_colors(colors);
+    let mut out = extended_unorm_colors(colors, p);
     out.retain(|a, _| used.contains(a));
     out
 }
@@ -662,7 +667,11 @@ pub(crate) fn rotated_factors(
                 if !extended_unorm_blended(c) {
                     return None;
                 }
-                let blend = crate::pipeline::extended_blend::extended_blend(c, p).ok()??;
+                let first_alpha =
+                    crate::pipeline::extended_blend::bgr10_uses_first_alpha(i as u32, colors, p);
+                let blend =
+                    crate::pipeline::extended_blend::extended_blend_for(c, first_alpha, p)
+                        .ok()??;
                 return blend.lanes.map(|lanes| (i as u32, lanes));
             }
             if !metal::format::rotated_channels(c.pixel_format) {
