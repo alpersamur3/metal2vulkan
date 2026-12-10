@@ -8,11 +8,11 @@ use crate::floor::{
     choose, decide, flag_names, limits, vulkan_name, BelowFloor, Features, IndirectCommandLimits,
     MemoryTypes, Missing, Queried, ALPHA_TO_ONE, ATTACHMENT_READS, ATTACHMENT_READ_EXTENSIONS,
     BARYCENTRICS, BARYCENTRIC_EXTENSIONS, BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS,
-    DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS,
-    INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS, OPTIONAL,
-    OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK,
-    PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY,
-    SHARED_MEMORY, STEP_RATES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION,
+    CALIBRATION_EXTENSIONS, DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES,
+    INDIRECT_COMMANDS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS,
+    OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS,
+    PIXEL_INTERLOCK, PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED,
+    RING_MEMORY, SHARED_MEMORY, STEP_RATES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION,
 };
 use ash::vk;
 use std::collections::BTreeSet;
@@ -1311,7 +1311,6 @@ fn every_missing_item_is_named_at_once() {
         [
             Missing::Extension(ash::khr::swapchain::NAME),
             Missing::Extension(ash::ext::robustness2::NAME),
-            Missing::Extension(ash::ext::calibrated_timestamps::NAME),
             Missing::Extension(ash::ext::line_rasterization::NAME),
             feature("VkPhysicalDeviceFeatures", "shaderInt64"),
             feature("VkPhysicalDeviceVulkan13Features", "dynamicRendering"),
@@ -1334,7 +1333,7 @@ fn every_missing_item_is_named_at_once() {
     assert_eq!(
         below.to_string(),
         "the device is below the runtime's floor: it lacks VK_KHR_swapchain; \
-         VK_EXT_robustness2; VK_EXT_calibrated_timestamps; VK_EXT_line_rasterization; VkPhysicalDeviceFeatures.shaderInt64; VkPhysicalDeviceVulkan13Features.dynamicRendering; \
+         VK_EXT_robustness2; VK_EXT_line_rasterization; VkPhysicalDeviceFeatures.shaderInt64; VkPhysicalDeviceVulkan13Features.dynamicRendering; \
          maxColorAttachments 4, below 8; a queue family with graphics and compute; a memory \
          type with VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | \
          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT for buffers (the device offers buffers: type 0 \
@@ -2154,6 +2153,11 @@ fn the_readme_states_the_floor() {
         )
         .chain(DEVICE_EXTENSIONS.iter().map(|name| (name, "device")))
         .chain(
+            CALIBRATION_EXTENSIONS
+                .iter()
+                .map(|name| (name, "device, where it calibrates both clocks")),
+        )
+        .chain(
             OPTIONAL_EXTENSIONS
                 .iter()
                 .map(|name| (name, "device, where listed")),
@@ -2643,29 +2647,27 @@ fn a_device_with_no_cached_coherent_type_opens_where_the_floor_chooses_its_types
     });
 }
 
-/// A device that does not calibrate the host clock's time domain with its own is below the floor,
-/// named for the domain; one that calibrates neither is named for both, its own first.
+/// The calibration of the GPU's clock with the host's is optional: a device that lists
+/// `VK_EXT_calibrated_timestamps` and calibrates both of the floor's time domains enables it; one
+/// without the extension, or that calibrates only one of the domains, is above the floor all the
+/// same, and enables none of it (Turnip on a KGSL kernel without
+/// `IOCTL_KGSL_READ_CALIBRATED_TIMESTAMPS`).
 #[test]
-fn a_device_that_does_not_calibrate_the_host_clock_is_below_the_floor() {
-    let mut device = at_the_floor();
-    device.time_domains = vec![vk::TimeDomainKHR::DEVICE];
-    let host = crate::floor::time_domain_name(crate::HOST_DOMAIN);
-    let missing = only_missing(&device);
-    assert_eq!(missing, Missing::TimeDomain(host));
-    assert_eq!(
-        missing.to_string(),
-        format!("the calibrateable time domain {host}")
-    );
-    device.time_domains.clear();
-    let Err(below) = decide(&device) else {
-        panic!("the device is above the floor");
+fn a_device_that_does_not_calibrate_the_host_clock_is_above_the_floor_without_the_calibration() {
+    let calibrated = |device: &Queried| {
+        let capabilities = decide(device).unwrap_or_else(|below| panic!("{below}"));
+        let enabled = (capabilities.extensions.iter())
+            .any(|&name| name == ash::ext::calibrated_timestamps::NAME);
+        assert_eq!(enabled, capabilities.calibrates);
+        capabilities.calibrates
     };
-    assert_eq!(
-        below.missing,
-        [
-            Missing::TimeDomain("VK_TIME_DOMAIN_DEVICE_EXT"),
-            Missing::TimeDomain(host)
-        ]
-    );
+    let mut device = at_the_floor();
+    assert!(!calibrated(&device));
+    (device.extensions).extend(CALIBRATION_EXTENSIONS.iter().map(|&name| name.to_owned()));
+    assert!(calibrated(&device));
+    device.time_domains = vec![vk::TimeDomainKHR::DEVICE];
+    assert!(!calibrated(&device));
+    device.time_domains.clear();
+    assert!(!calibrated(&device));
     assert!(TIME_DOMAINS[1] == crate::HOST_DOMAIN);
 }

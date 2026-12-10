@@ -178,16 +178,19 @@ pub(crate) struct Calibration {
 }
 
 impl Calibration {
-    /// Reads the two clocks in one call, or None where the call fails.
+    /// Reads the two clocks in one call, or None where the call fails or the device does not
+    /// calibrate (`floor::Capabilities::calibrates`).
     pub(crate) fn read(core: &Core) -> Option<Calibration> {
+        let calibrated = core.calibrated.as_ref()?;
         let infos = [
             vk::CalibratedTimestampInfoKHR::default().time_domain(vk::TimeDomainKHR::DEVICE),
             vk::CalibratedTimestampInfoKHR::default().time_domain(HOST_DOMAIN),
         ];
         // The call's own time, counted with it (`Metrics::calibrations`): two clock reads.
         let began = host_time();
-        // SAFETY: the device enables the extension (the floor's), and calibrates both domains.
-        let read = unsafe { core.calibrated.get_calibrated_timestamps(&infos) };
+        // SAFETY: the device enables the extension where `calibrated` is there, and calibrates
+        // both domains.
+        let read = unsafe { calibrated.get_calibrated_timestamps(&infos) };
         core.counters.calibrated(host_time().saturating_sub(began));
         let (values, _) = read.ok()?;
         let host = host_nanos(values[1])?;
