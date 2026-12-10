@@ -1556,6 +1556,20 @@ fn target(
     resolve: Option<Box<Resolve>>,
 ) -> Result<Target, Error> {
     let (load, store) = ops(load, store)?;
+    // A colour the pass does not load (`DontCare`) begins cleared to zero bits. A fragment
+    // function may read such a colour (`[[color(n)]]`) before any draw of the pass writes it, and
+    // an Apple GPU answers zeros there, which a program like Core Animation's compositor relies
+    // on: its passes attach scratch colours they neither load nor store and read them at their
+    // first draw. Vulkan's `DONT_CARE` leaves what the memory last held, which a tiled GPU
+    // (Adreno) hands to that read as it is. A clear costs a tiled GPU a fill of its tile memory
+    // and no read of the image. The clear value the caller gave a colour it does not load is the
+    // default, zero.
+    let load = match load == vk::AttachmentLoadOp::DONT_CARE
+        && attachment.aspects == vk::ImageAspectFlags::COLOR
+    {
+        true => vk::AttachmentLoadOp::CLEAR,
+        false => load,
+    };
     let layout = match attachment.home {
         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => vk::ImageLayout::ATTACHMENT_OPTIMAL,
         home => home,
