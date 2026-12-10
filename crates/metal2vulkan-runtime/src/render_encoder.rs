@@ -2570,7 +2570,10 @@ impl RenderCommandEncoder {
         let core = &*self.core;
         let building = (self.building.as_mut())
             .expect("an encoder holds its command buffer's recording until it ends");
-        if self.in_place_owed {
+        // The rendering's first draw that reads in place pays it too: Vulkan orders the
+        // attachment's load before the draw's input attachment read, and the barrier makes that
+        // order explicit on tiled GPUs whose drivers need it.
+        if self.in_place_owed || !self.drew {
             let barrier = [vk::MemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                 .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
