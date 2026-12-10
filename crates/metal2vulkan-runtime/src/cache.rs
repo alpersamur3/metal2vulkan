@@ -21,16 +21,21 @@
 //!
 //! The reaper writes the cache's data over the blob, a temporary file renamed over it and never
 //! appended to, once creation is quiet (no creation running and none for [`QUIET_NANOS`]) after a
-//! creation: at most once a quiet period, and only where the size the driver gives at least
-//! doubled since the last write, so a run that makes nothing new writes nothing. The reaper's end,
+//! creation: at most once a quiet period, and only where the size the driver gives grew by at
+//! least a quarter ([`WRITE_GROWTH_QUARTERS`]) since the last write, so a run that makes nothing
+//! new writes nothing. The reaper's end,
 //! at a quiesce or at the device's teardown, writes it once more where the size changed at all,
 //! so a process that ends after a quiesce, with no drop, keeps what it made: where a creation
 //! still runs, it waits for it until the quiesce's deadline, past which it is skipped and counted
 //! (`Metrics::pipeline_cache_writes_skipped`). The device's drop writes it where it changed since.
-//! So the data of a device's writes over its life comes to at most three times the data it
-//! leaves, where the cache stays within its bound: the looks' to at most twice the last one's,
-//! and the last write's to what it leaves. A crash between writes loses the pipelines made since
-//! the last, at most those made since the cache's size last doubled. No guest call waits for a
+//! So the data of a device's writes over its life comes to at most six times the data it leaves,
+//! where the cache stays within its bound: the looks' to at most five times the last one's (each
+//! write at most four fifths of the next), and the last write's to what it leaves. A crash between
+//! writes loses the pipelines made since the last. After a look that wrote nothing, those are less
+//! than a quarter of the last write's size, under a fifth of the cache; a kill during a burst of
+//! creation, before the quiet period ends and a look writes, loses everything made since the last
+//! write, which can be more. A host that is killed rather than quiesced (an Android app's, ended
+//! by the system or by force-stop) keeps what its last write holds. No guest call waits for a
 //! write.
 //!
 //! **Reads exclude creations.** Every creation holds a lock shared ([`Caches::creations`]) from
@@ -167,6 +172,11 @@ pub(crate) const PIPELINE_CACHE_BOUND: u64 = 256 << 20;
 /// How long pipeline creation stays quiet, no creation running and none ending, before the
 /// reaper looks at the cache: 20 ms, in nanoseconds of [`host_time`].
 const QUIET_NANOS: u64 = 20_000_000;
+/// How much the pipeline cache's size grows, in quarters of its size at the last write, before a
+/// look writes it again: 1, a quarter. Doubling (4) kept writes fewest, but a host that is killed
+/// rather than quiesced then lost up to half of what it compiled, every boot, which on a driver
+/// whose creates are slow (PowerVR's, tens of milliseconds each) is seconds of stalls again.
+const WRITE_GROWTH_QUARTERS: u64 = 1;
 /// The age past which a blob's temporary file ([`write_whole`]) is a write's that ended before its
 /// rename, its process killed or crashed, and the seed's prune removes it ([`prune_blobs`]): a
 /// write's file lives only for that write. A younger one, of a write another process may still
@@ -1763,7 +1773,7 @@ impl Caches {
 
     /// On the reaper, creation quiet: where no creation began since, holds [`Caches::creations`]
     /// exclusive while it reads the cache's size, and past the bound starts a fresh cache, else
-    /// reads its data where it at least doubled since the last write; then lets
+    /// reads its data where it grew by [`WRITE_GROWTH_QUARTERS`] since the last write; then lets
     /// creations go on, writes the blob, and destroys each replaced cache no creation holds. Where
     /// a creation began since creation was quiet, the look is skipped and counted
     /// (`Metrics::pipeline_cache_looks_skipped`), and the reaper looks again once creation is quiet
@@ -1832,7 +1842,10 @@ impl Caches {
         let written = lock(&self.pipelines).written;
         let path = self
             .blob_to_write()
-            .filter(|_| size > written && size >= written.saturating_mul(2))?;
+            .filter(|_| {
+                size > written
+                    && size >= written.saturating_add(written / 4 * WRITE_GROWTH_QUARTERS)
+            })?;
         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
         counters.read_cache_data();
         // SAFETY: the cache is the device's.
