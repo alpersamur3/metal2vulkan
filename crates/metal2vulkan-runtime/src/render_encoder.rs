@@ -2528,10 +2528,10 @@ impl RenderCommandEncoder {
             .expect("an encoder holds its command buffer's recording until it ends");
         if self.inputs.is_none() {
             let set = building.input_set(core)?;
-            // Binding `c` the view of colour `c` where the pass renders it as its own input, in
-            // the general layout it renders it in; the others stay unwritten, as no read takes
-            // them (a partially bound binding).
-            let infos: Vec<(u32, [vk::DescriptorImageInfo; 1])> = (self.pass.colors.iter())
+            // Binding `c` the view of colour `c` (including second planes below `IN_PLACE_COLORS`)
+            // where the pass renders it as its own input, in the general layout it renders it in;
+            // the others stay unwritten, as no read takes them (a partially bound binding).
+            let mut infos: Vec<(u32, [vk::DescriptorImageInfo; 1])> = (self.pass.colors.iter())
                 .take(IN_PLACE_COLORS as usize)
                 .enumerate()
                 .filter_map(|(color, t)| {
@@ -2542,6 +2542,18 @@ impl RenderCommandEncoder {
                     Some((color as u32, [info]))
                 })
                 .collect();
+            let metal = self.pass.colors.len();
+            for (j, t) in self.pass.planes.iter().enumerate() {
+                if metal + j >= IN_PLACE_COLORS as usize {
+                    break;
+                }
+                if crate::render_pass::own_input(t) {
+                    let info = vk::DescriptorImageInfo::default()
+                        .image_view(t.attachment.view)
+                        .image_layout(vk::ImageLayout::GENERAL);
+                    infos.push(((metal + j) as u32, [info]));
+                }
+            }
             let writes: Vec<vk::WriteDescriptorSet> = (infos.iter())
                 .map(|(color, info)| {
                     vk::WriteDescriptorSet::default()
@@ -4404,6 +4416,11 @@ impl RenderCommandEncoder {
                 .texture(slot)
                 .is_some_and(|t| t.held_as_words())
         });
+        if !self.own_inputs() && draws.needs_own_inputs {
+            return Err(Error::Unsupported(Gap::Draw {
+                kind: DrawKind::FetchedAttachment,
+            }));
+        }
         let pipeline = compiled.pipeline(topology, self.raster, words, self.own_inputs())?;
         let shapes = indirect.shapes(
             &self.core,
@@ -4572,6 +4589,9 @@ impl RenderCommandEncoder {
                     kind: DrawKind::FetchedAttachment,
                 }))
             };
+            if !self.own_inputs() && draws.needs_own_inputs {
+                return fetched();
+            }
             let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref)
             else {
                 return fetched();
@@ -4579,12 +4599,22 @@ impl RenderCommandEncoder {
             // Without the loop, a colour the pass renders as its own input attachment, which the
             // function reads through that input where its word says so, is read in place: where
             // its image holds the format itself, so the input, an attachment view, reads what the
-            // element reads (or its alpha in red, which the read moves to alpha).
+            // element reads (or its alpha in red, which the read moves to alpha, or `BGR10_XR` /
+            // `RGB10A8_2P_XR10`'s identity-ordered 10-bit UNORM codes, with `RGB10A8_2P_XR10`'s
+            // alpha plane read from its own input attachment).
             let held = target.texture.emulation();
+            let pf = target.texture.descriptor().pixel_format;
+            let in_place_emulation =
+                matches!(held, FormatEmulation::Direct | FormatEmulation::AlphaInRed)
+                    || (held == FormatEmulation::ExtendedRangeUnorm
+                        && matches!(
+                            pf,
+                            crate::PixelFormat::BGR10XR | crate::PixelFormat::RGB10A82PXR10
+                        ));
             if self.own_inputs()
                 && draws.in_place_colors.binary_search(&color).is_ok()
                 && crate::render_pass::own_input(target)
-                && matches!(held, FormatEmulation::Direct | FormatEmulation::AlphaInRed)
+                && in_place_emulation
             {
                 found.in_place.colors.push(color);
                 continue;

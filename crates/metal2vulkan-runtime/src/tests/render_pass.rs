@@ -50,10 +50,10 @@ fn the_own_inputs_form_takes_each_colour_below_four_as_its_own_input() {
     let (_, inputs) = own.references();
     assert!(inputs == Some(vec![each(A), None, each(B), each(A)]));
     assert!(own.inputs_are_colors());
-    // Two colours and a plane: the plane is no input.
+    // Two colours and a plane: the plane below `IN_PLACE_COLORS` is its own input too.
     let (_, inputs) =
         Shape::of(&form(&[A, B, vk::Format::R8_UNORM], 1, NONE, NONE), true).references();
-    assert!(inputs == Some(vec![each(A), each(B)]));
+    assert!(inputs == Some(vec![each(A), each(B), each(vk::Format::R8_UNORM)]));
     // No colour: no input, the form still its own.
     let (_, inputs) = Shape::of(&form(&[], 0, D, NONE), true).references();
     assert!(inputs == Some(Vec::new()));

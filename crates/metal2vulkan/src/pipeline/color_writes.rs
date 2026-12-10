@@ -475,8 +475,9 @@ pub(crate) fn word_colors(
 /// alpha where `alpha_to_coverage`) on `p` that its render pass object takes as input attachments
 /// of their own index, with the numeric class each one's image reads as
 /// (`LoweringInputs::input_attachments`): those below `IN_PLACE_COLORS` whose image is of its
-/// pixel format's own class, so no word attachment ([`word_colors`]), no extended-range or bfloat
-/// format (held raw in an integer format), and no format of two planes or of YCbCr codes.
+/// pixel format's own class (or `RGB10A8_2P_XR10`'s colour plane and its alpha plane below
+/// `IN_PLACE_COLORS`), so no word attachment ([`word_colors`]), no extended-range or bfloat
+/// format (held raw in an integer format), and no format of YCbCr codes.
 pub(crate) fn input_attachments(
     colors: &[Option<ColorAttachmentDescriptor>],
     alpha_to_coverage: bool,
@@ -484,19 +485,29 @@ pub(crate) fn input_attachments(
 ) -> BTreeMap<u32, crate::pipeline::sym::SampledType> {
     let words = word_colors(colors, alpha_to_coverage, p);
     let bound = crate::pipeline::IN_PLACE_COLORS as usize;
-    (colors.iter().enumerate().take(bound))
+    let mut out: BTreeMap<u32, crate::pipeline::sym::SampledType> = (colors
+        .iter()
+        .enumerate()
+        .take(bound))
         .filter_map(|(i, c)| {
             let pf = c.as_ref()?.pixel_format;
             let held_otherwise = words.contains_key(&(i as u32))
                 || metal::format::ExtendedRange::of(pf).is_some()
-                || metal::format::second_plane(pf).is_some()
                 || metal::format::ycbcr_format(pf).is_some();
             match held_otherwise {
                 true => None,
                 false => Some((i as u32, metal::format::sampled_type(pf)?)),
             }
         })
-        .collect()
+        .collect();
+    let formats: Vec<Option<metal::PixelFormat>> =
+        colors.iter().map(|c| c.map(|c| c.pixel_format)).collect();
+    for (_, place) in metal::format::second_plane_attachments(&formats) {
+        if (place as usize) < bound {
+            out.insert(place, crate::pipeline::sym::SampledType::Float);
+        }
+    }
+    out
 }
 
 /// The word attachments the fragment stage `fragment` writes through output variables of

@@ -1352,6 +1352,12 @@ impl Pass {
                     t.layout = vk::ImageLayout::GENERAL;
                 }
             }
+            let metal = pass.colors.len();
+            for (j, t) in pass.planes.iter_mut().enumerate() {
+                if metal + j < bound && crate::render_pass::own_input(t) {
+                    t.layout = vk::ImageLayout::GENERAL;
+                }
+            }
         }
         Ok(pass)
     }

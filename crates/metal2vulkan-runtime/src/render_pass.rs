@@ -148,8 +148,7 @@ impl Shape {
                 })
             })
             .collect();
-        let metal = form.colors.len() - form.planes;
-        let inputs = inputs.then(|| colors[..metal.min(IN_PLACE_COLORS as usize)].to_vec());
+        let inputs = inputs.then(|| colors[..colors.len().min(IN_PLACE_COLORS as usize)].to_vec());
         let format = match form.depth {
             vk::Format::UNDEFINED => form.stencil,
             depth => depth,
@@ -576,12 +575,16 @@ pub(crate) fn own_input(t: &Target) -> bool {
         && t.attachment.input()
 }
 
-/// Whether `pass` renders through the own inputs form: each colour attachment it attaches below
-/// [`IN_PLACE_COLORS`] is its own input ([`own_input`]).
+/// Whether `pass` renders through the own inputs form: each colour attachment (including any
+/// second plane) below [`IN_PLACE_COLORS`] is its own input ([`own_input`]).
 pub(crate) fn own_inputs(pass: &Pass) -> bool {
-    (pass.colors.iter().take(IN_PLACE_COLORS as usize))
-        .flatten()
-        .all(own_input)
+    let bound = IN_PLACE_COLORS as usize;
+    let metal = pass.colors.len();
+    let colors_ok = (pass.colors.iter().take(bound)).flatten().all(own_input);
+    let planes_ok = (pass.planes.iter().enumerate())
+        .take_while(|&(j, _)| metal + j < bound)
+        .all(|(_, t)| own_input(t));
+    colors_ok && planes_ok
 }
 
 /// What a pass's begins name: its render pass object, and the twin that loads every attachment;
@@ -796,9 +799,9 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass) -> Result<Begun, Error> {
             stencil_resolve.map_or(vk::ResolveModeFlags::NONE, |r| r.mode),
         )
     });
-    // Of the own inputs form, each colour attachment below the bound is its own input.
+    // Of the own inputs form, each colour attachment (and second plane) below the bound is its own input.
     let inputs = own_inputs(pass);
-    let bound = metal.min(IN_PLACE_COLORS as usize);
+    let bound = colors.len().min(IN_PLACE_COLORS as usize);
     let input_refs = inputs.then(|| colors[..bound].to_vec());
     let mut kept = lock(&passes.kept);
     let shape = Shape {

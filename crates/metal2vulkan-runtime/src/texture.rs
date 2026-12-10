@@ -2798,6 +2798,11 @@ struct Plan {
     /// query makes the plane with the sampled and feedback usages at the texture's extent
     /// ([`planned`]).
     plane_loop: bool,
+    /// Without the feedback loop, the second plane of a texture a pass renders (`RGB10A8_2P_XR10`'s
+    /// alpha plane) takes the input attachment usage where the device's image format query makes it
+    /// so at the texture's extent ([`Plan::second_plane`]), so a render pass object of the own
+    /// inputs form takes it as its own input attachment too (`crate::render_pass`).
+    plane_inputs: bool,
 }
 
 impl Plan {
@@ -2880,6 +2885,8 @@ impl Plan {
             linear_resolves: false,
             linear_loop: false,
             linear_inputs: false,
+            plane_loop: false,
+            plane_inputs: false,
             view_formats: self.view_formats.clone(),
             ..*self
         }
@@ -2896,6 +2903,8 @@ impl Plan {
             linear_resolves: false,
             linear_loop: false,
             linear_inputs: false,
+            plane_loop: false,
+            plane_inputs: false,
             ..self.unextended()
         }
     }
@@ -2912,6 +2921,7 @@ impl Plan {
     fn second_plane(&self, format: vk::Format, components: vk::ComponentMapping) -> Plan {
         let render = self.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
         let looped = render && self.plane_loop;
+        let inputs = render && self.plane_inputs;
         let sampled = self.read || looped;
         let mut usage = vk::ImageUsageFlags::TRANSFER_DST;
         if sampled {
@@ -2923,6 +2933,9 @@ impl Plan {
         if looped {
             usage |= vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT;
         }
+        if inputs {
+            usage |= vk::ImageUsageFlags::INPUT_ATTACHMENT;
+        }
         Plan {
             format,
             usage,
@@ -2931,10 +2944,11 @@ impl Plan {
             storage: false,
             twin: None,
             storage_reads: false,
-            home: match (looped, self.read) {
-                (true, _) => vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
-                (false, true) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                (false, false) => vk::ImageLayout::ATTACHMENT_OPTIMAL,
+            home: match (looped, self.read, inputs) {
+                (true, _, _) => vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
+                (false, true, _) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                (false, false, true) => vk::ImageLayout::GENERAL,
+                (false, false, false) => vk::ImageLayout::ATTACHMENT_OPTIMAL,
             },
             extended: false,
             attachment_word: None,
@@ -2949,6 +2963,8 @@ impl Plan {
             linear_resolves: false,
             linear_loop: false,
             linear_inputs: false,
+            plane_loop: false,
+            plane_inputs: false,
             ..*self
         }
     }
@@ -3882,6 +3898,23 @@ fn planned(
             plan.plane_loop = fits(&core.image_format_properties(&info));
         }
     }
+    // Without the loop, the second plane of a colour render target takes the input attachment
+    // usage where the device's image format query makes it so at the texture's extent
+    // (`Plan::plane_inputs`), so an own-inputs render pass can read it in place via `subpassLoad`.
+    if !core.feedback_loop && plan.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
+        plan.plane_inputs = true;
+        if let Some(second) = plan.second_of(d) {
+            let info = vk::PhysicalDeviceImageFormatInfo2::default()
+                .format(second.format)
+                .ty(shape.image_type)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(second.usage)
+                .flags(second.flags(shape));
+            plan.plane_inputs = fits(&core.image_format_properties(&info));
+        } else {
+            plan.plane_inputs = false;
+        }
+    }
     if !plan.read && !attachment_reads {
         plan.sampled = None;
     }
@@ -4171,6 +4204,7 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
         linear_loop: false,
         linear_inputs: false,
         plane_loop: false,
+        plane_inputs: false,
     })
 }
 
