@@ -2899,7 +2899,7 @@ impl RenderCompiled {
             _ => (self.pass.as_ref(), self.draws.inputs),
         };
         info = match pass {
-            Some(pass) => info.render_pass(pass.handle()).subpass(0),
+            Some(pass) => info.render_pass(pass.handle()).subpass(pass.subpass()),
             None => info.push_next(&mut rendering),
         };
         let mut info = info

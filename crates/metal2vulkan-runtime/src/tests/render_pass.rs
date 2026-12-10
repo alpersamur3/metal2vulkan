@@ -66,6 +66,25 @@ fn the_no_inputs_form_takes_no_input() {
 }
 
 #[test]
+fn single_sample_multi_colour_own_inputs_takes_two_subpasses() {
+    let one = |colors: &[vk::Format]| Form {
+        colors: colors.to_vec(),
+        planes: 0,
+        depth: D,
+        stencil: D,
+        samples: vk::SampleCountFlags::TYPE_1,
+    };
+    let multi = Shape::of(&one(&[A, B]), true);
+    assert!(multi.two_subpasses());
+    assert!(multi.resumed().two_subpasses());
+    assert!(Shape::of(&one(&[A, NONE, B]), true).two_subpasses());
+    assert!(!Shape::of(&one(&[A]), true).two_subpasses());
+    assert!(!Shape::of(&one(&[]), true).two_subpasses());
+    assert!(!Shape::of(&one(&[A, B]), false).two_subpasses());
+    assert!(!Shape::of(&form(&[A, B], 0, D, D), true).two_subpasses());
+}
+
+#[test]
 fn second_planes_are_colours_past_metal_s() {
     let ([colors, _, depth_stencil], _) =
         Shape::of(&form(&[A, vk::Format::R8_UNORM], 1, NONE, NONE), false).references();

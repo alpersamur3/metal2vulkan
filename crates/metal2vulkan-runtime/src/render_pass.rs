@@ -5,15 +5,20 @@
 //! dynamic rendering, and makes every render pipeline against a render pass object of its
 //! attachments' formats and samples ([`RenderPasses::compat`]), in one of two forms:
 //!
-//! - Own inputs: the subpass takes each colour attachment below
+//! - Own inputs: the drawing subpass takes each colour attachment below
 //!   [`IN_PLACE_COLORS`], but a second plane, as the
 //!   input attachment of the same index too, in the general layout, the one Vulkan leaves a colour
 //!   and input attachment of one subpass (`VUID-VkSubpassDescription2-layout-02528`), and depends
 //!   on itself, from colour attachment writes to input attachment reads, by region, so a barrier
-//!   may be recorded inside it. A pass takes it where each colour it attaches below that bound is
-//!   its own input ([`own_input`]): its view takes the input attachment usage and the pass renders
-//!   it in place. A draw of it reads such a colour at its own pixel in place
-//!   (`crate::render_encoder`).
+//!   may be recorded inside it. A single-sample pass of this form with two or more colour
+//!   attachments prepends an empty subpass 0 that references the pass's attachments and feeds the
+//!   drawing subpass (subpass 1) through a by-region dependency, so attachment loads complete in
+//!   subpass 0 and tile-based renderers stay on their on-chip tile path across load and input
+//!   attachment reads; single-sample passes carry no resolve attachments, so render pass
+//!   compatibility across both subpasses holds (Vulkan 1.4, section 8.3). A pass takes it where
+//!   each colour it attaches below that bound is its own input ([`own_input`]): its view takes the
+//!   input attachment usage and the pass renders it in place. A draw of it reads such a colour at
+//!   its own pixel in place (`crate::render_encoder`).
 //! - No inputs: the subpass takes no input attachment and has no dependency. Every other pass
 //!   takes it, and a draw of it reads an attachment through the copy form.
 //!
@@ -188,6 +193,22 @@ impl Shape {
         shape
     }
 
+    /// Whether this render pass object prepends an empty subpass 0 before its drawing subpass:
+    /// a single-sample pass of the own inputs form with two or more colour attachments.
+    ///
+    /// Single-sample passes have no resolve attachments, so a pipeline's compatibility object and
+    /// each pass's object keep identical attachment references across both subpasses (Vulkan 1.4,
+    /// section 8.3). Separating attachment loads (subpass 0) from in-place input attachment reads
+    /// (subpass 1) through a by-region dependency keeps tile-based renderers on their on-chip tile
+    /// path across load and `subpassLoad`.
+    pub(crate) fn two_subpasses(&self) -> bool {
+        self.inputs.is_some()
+            && self.colors.iter().flatten().count() >= 2
+            && self.resolves.is_empty()
+            && self.depth_stencil_resolve.is_none()
+            && (self.attachments.iter()).all(|a| a.samples == vk::SampleCountFlags::TYPE_1)
+    }
+
     /// Makes the render pass object on `core`'s device.
     ///
     /// Err: [`Error::Vulkan`] where it cannot be made.
@@ -260,35 +281,79 @@ impl Shape {
                 .depth_stencil_resolve_attachment(resolved);
             subpass = subpass.push_next(&mut resolve);
         }
-        // The own inputs form's one dependency, of the subpass on itself: a barrier recorded
-        // inside it orders its colour attachment writes before its input attachment reads, by
-        // region (`VUID-VkSubpassDependency2-srcSubpass-06810`).
+        let two_subpasses = self.two_subpasses();
+        let active = u32::from(two_subpasses);
+        // The own inputs form's self-dependency on the drawing subpass: a barrier recorded inside
+        // it orders its colour attachment writes before its input attachment reads, by region
+        // (`VUID-VkSubpassDependency2-srcSubpass-06810`).
         let dependency = vk::SubpassDependency2::default()
-            .src_subpass(0)
-            .dst_subpass(0)
+            .src_subpass(active)
+            .dst_subpass(active)
             .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
             .dst_stage_mask(vk::PipelineStageFlags::FRAGMENT_SHADER)
             .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
             .dst_access_mask(vk::AccessFlags::INPUT_ATTACHMENT_READ)
             .dependency_flags(vk::DependencyFlags::BY_REGION);
-        let subpasses = [subpass];
-        let dependencies = match self.inputs {
+        let mut subpasses = Vec::with_capacity(if two_subpasses { 2 } else { 1 });
+        if two_subpasses {
+            let mut load_subpass = vk::SubpassDescription2::default()
+                .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+                .color_attachments(&colors);
+            if let Some(depth_stencil) = &depth_stencil {
+                load_subpass = load_subpass.depth_stencil_attachment(depth_stencil);
+            }
+            subpasses.push(load_subpass);
+        }
+        subpasses.push(subpass);
+        // Kept with the rasterization-order flag too, so a barrier the encoder records inside the
+        // subpass stays legal (`VUID-vkCmdPipelineBarrier2-None-07889`); the flag orders the reads
+        // without it.
+        let mut dependencies = match self.inputs {
             Some(_) => vec![dependency],
             None => Vec::new(),
         };
+        if two_subpasses {
+            let mut src_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+            let mut dst_stage = vk::PipelineStageFlags::FRAGMENT_SHADER
+                | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+            let mut src_access = vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
+            let mut dst_access = vk::AccessFlags::INPUT_ATTACHMENT_READ
+                | vk::AccessFlags::COLOR_ATTACHMENT_READ
+                | vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
+            if depth_stencil.is_some() {
+                let ds_stage = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+                src_stage |= ds_stage;
+                dst_stage |= ds_stage;
+                src_access |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+                dst_access |= vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+            }
+            dependencies.push(
+                vk::SubpassDependency2::default()
+                    .src_subpass(0)
+                    .dst_subpass(1)
+                    .src_stage_mask(src_stage)
+                    .dst_stage_mask(dst_stage)
+                    .src_access_mask(src_access)
+                    .dst_access_mask(dst_access)
+                    .dependency_flags(vk::DependencyFlags::BY_REGION),
+            );
+        }
         let info = vk::RenderPassCreateInfo2::default()
             .attachments(&attachments)
             .subpasses(&subpasses)
             .dependencies(&dependencies);
         // SAFETY: the info is valid: each attachment's layout suits each reference to it, a colour
-        // attachment that is an input attachment too in the general layout, and the dependency
-        // is of the subpass on itself, in framebuffer-space stages, by region.
+        // attachment that is an input attachment too in the general layout, and every dependency
+        // uses framebuffer-space stages by region.
         let pass = unsafe { core.device.create_render_pass2(&info, None) }
             .map_err(Error::vulkan("vkCreateRenderPass2"))?;
         core.counters.rise(Gauge::RenderPasses);
         Ok(Arc::new(Object {
             core: Arc::clone(core),
             pass,
+            subpass: active,
         }))
     }
 }
@@ -299,11 +364,16 @@ impl Shape {
 pub(crate) struct Object {
     core: Arc<Core>,
     pass: vk::RenderPass,
+    subpass: u32,
 }
 
 impl Object {
     pub(crate) fn handle(&self) -> vk::RenderPass {
         self.pass
+    }
+
+    pub(crate) fn subpass(&self) -> u32 {
+        self.subpass
     }
 }
 
@@ -573,7 +643,12 @@ impl Begun {
         let contents = vk::SubpassBeginInfo::default().contents(vk::SubpassContents::INLINE);
         // SAFETY: as the caller states; the framebuffer was made with a render pass object
         // compatible with both, of the pass's views; the render area is the framebuffer's.
-        unsafe { device.cmd_begin_render_pass2(command, &info, &contents) };
+        unsafe {
+            device.cmd_begin_render_pass2(command, &info, &contents);
+            if object.subpass > 0 {
+                device.cmd_next_subpass2(command, &contents, &vk::SubpassEndInfo::default());
+            }
+        }
     }
 }
 
