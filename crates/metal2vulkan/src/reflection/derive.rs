@@ -278,10 +278,22 @@ impl Cx<'_> {
             .ok_or_else(|| self.gap(Some(param), None))
     }
 
+    /// Whether `ty` is `metal::rasterization_rate_map_data`, an opaque constant-buffer parameter
+    /// whose AIR metadata omits `air.arg_type_size` and `air.arg_type_align_size`.
+    fn is_rate_map_data(ty: &ArgTypeInfo) -> bool {
+        ty.name
+            .as_ref()
+            .is_some_and(|n| n.to_string() == "metal::rasterization_rate_map_data")
+    }
+
     /// The size and alignment of a pointee.
     fn size_align(&self, param: u32, ty: &ArgTypeInfo) -> Result<(u64, u64), Error> {
         match (ty.size, ty.align) {
             (Some(size), Some(align)) => Ok((u64::from(size), u64::from(align))),
+            _ if Self::is_rate_map_data(ty) => Ok((
+                u64::from(ty.size.unwrap_or(0)),
+                u64::from(ty.align.unwrap_or(1)),
+            )),
             _ => Err(self.gap(Some(param), ty.name.as_ref())),
         }
     }
@@ -479,6 +491,9 @@ impl Cx<'_> {
             )),
             None => {
                 let name = self.type_name(arg, ty)?;
+                if name == "metal::rasterization_rate_map_data" {
+                    return Ok((DataType::None, TypeDetail::Plain));
+                }
                 let dt = data_type(&name).ok_or_else(|| self.gap(Some(arg), ty.name.as_ref()))?;
                 Ok((dt, TypeDetail::Plain))
             }

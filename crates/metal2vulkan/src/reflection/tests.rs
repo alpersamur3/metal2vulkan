@@ -2104,3 +2104,51 @@ fn a_merge_a_branch_decides_leaves_every_function_unknown() {
         }
     }
 }
+
+/// `constant metal::rasterization_rate_map_data &` omits `air.arg_type_size` and
+/// `air.arg_type_align_size` in AIR metadata (seen in WeatherPoster `custom_mesh_vert` /
+/// `particle_quad_vert`): reflect it as a read-only constant buffer binding (`DataType::None`,
+/// alignment 4, size 0) instead of failing the entire pipeline reflection.
+#[test]
+fn reflection_accepts_rasterization_rate_map_data_buffer() {
+    let ir = r#"target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v28-apple-macosx26.0.0"
+
+define void @rate_map_reflect(ptr addrspace(2) readonly %0, ptr addrspace(1) %1) {
+  store i32 0, ptr addrspace(1) %1, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!air.version = !{!5}
+!air.language_version = !{!6}
+!0 = !{ptr @rate_map_reflect, !1, !2}
+!1 = !{}
+!2 = !{!3, !4}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_name", !"metal::rasterization_rate_map_data", !"air.arg_name", !"map"}
+!4 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"int", !"air.arg_name", !"out"}
+!5 = !{i32 2, i32 8, i32 0}
+!6 = !{!"Metal", i32 4, i32 0, i32 0}
+"#;
+    let library = match metal2vulkan_devtools::llvm_assemble_text(ir) {
+        Ok(bitcode) => Library::from_air(&bitcode).expect("the module decodes"),
+        Err(metal2vulkan_devtools::AssembleError::Missing(why)) => {
+            eprintln!("SKIPPED: {why}");
+            return;
+        }
+        Err(metal2vulkan_devtools::AssembleError::Rejected(why)) => {
+            panic!("llvm-as rejected the module: {why}")
+        }
+    };
+    let f = library.function("rate_map_reflect").expect("function");
+    let d = ComputePipelineDescriptor::new(StageSource::Function(FunctionDescriptor::new(f)));
+    let r = d.reflection(&Budget::standard()).expect("reflection succeeds");
+    assert_eq!(r.bindings().len(), 2);
+    let map = &r.bindings()[0];
+    assert_eq!(map.name(), "map");
+    assert_eq!(map.index(), 0);
+    let buf = map.buffer().expect("buffer binding");
+    assert_eq!(buf.buffer_alignment(), 4);
+    assert_eq!(buf.buffer_data_size(), 0);
+    assert_eq!(buf.buffer_data_type(), DataType::None);
+}
