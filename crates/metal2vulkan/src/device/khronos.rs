@@ -1232,6 +1232,7 @@ fn feature_route(structure: &str) -> Option<Route> {
             Ext(&["VK_EXT_robustness2", "VK_KHR_robustness2"], None)
         }
         "VkPhysicalDeviceMeshShaderFeaturesEXT" => Ext(&["VK_EXT_mesh_shader"], None),
+        "VkPhysicalDeviceShaderTileImageFeaturesEXT" => Ext(&["VK_EXT_shader_tile_image"], None),
         "VkPhysicalDeviceShaderAtomicFloatFeaturesEXT" => {
             Ext(&["VK_EXT_shader_atomic_float"], None)
         }
@@ -1691,6 +1692,10 @@ pub(super) const FEATURE_MEMBERS: &[(&str, VkFeature)] = {
         ("imageViewFormatSwizzle", F::ImageViewFormatSwizzle),
         ("pointPolygons", F::PointPolygons),
         ("pipelineRobustness", F::PipelineRobustness),
+        (
+            "shaderTileImageColorReadAccess",
+            F::ShaderTileImageColorReadAccess,
+        ),
         ("fullDrawIndexUint32", F::FullDrawIndexUint32),
         ("depthClipEnable", F::DepthClipEnable),
         ("depthClampControl", F::DepthClampControl),
@@ -1785,6 +1790,7 @@ pub(crate) fn extension_from_name(name: &str) -> Option<VkExtension> {
         "VK_EXT_multi_draw" => E::ExtMultiDraw,
         "VK_EXT_shader_float8" => E::ExtShaderFloat8,
         "VK_EXT_pipeline_robustness" => E::ExtPipelineRobustness,
+        "VK_EXT_shader_tile_image" => E::ExtShaderTileImage,
         "VK_IMG_format_pvrtc" => E::ImgFormatPvrtc,
         "VK_EXT_border_color_swizzle" => E::ExtBorderColorSwizzle,
         "VK_EXT_custom_border_color" => E::ExtCustomBorderColor,

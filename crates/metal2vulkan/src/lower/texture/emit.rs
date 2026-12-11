@@ -840,7 +840,7 @@ pub(crate) fn image_ref_live(
 pub(super) fn coord_len(decl: &ImageDecl) -> u8 {
     let plane = match decl.dim {
         Dim::D1 | Dim::Buffer => 1,
-        Dim::D2 | Dim::Cube | Dim::SubpassData => 2,
+        Dim::D2 | Dim::Cube | Dim::SubpassData | Dim::TileImageDataEXT => 2,
         Dim::D3 => 3,
     };
     plane + u8::from(decl.arrayed)

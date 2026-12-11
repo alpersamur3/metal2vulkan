@@ -287,6 +287,9 @@ pub(crate) struct Core {
     /// rasterization-order flag on its subpass, and its pipelines the matching colour-blend flag,
     /// so a draw's reads answer its own earlier fragments as Metal's do.
     pub(crate) raster_order: bool,
+    /// `floor::Capabilities::tile_image_color_read`: dynamic rendering uses coherent
+    /// `VK_EXT_shader_tile_image` reads for in-place color fetches without interrupting rendering.
+    pub(crate) tile_image_color_read: bool,
     /// `core.shader_clip_distance` enabled on this device: required for the render encoder's
     /// depth-range folding twin (`render_encoder.rs`).
     pub(crate) shader_clip_distance: bool,
@@ -702,6 +705,7 @@ impl Device {
             mut pipeline_robustness,
             mut extended_dynamic_state,
             mut mesh,
+            mut tile_image,
         } = enabled_features;
         // `sparseBinding` for imports over several dma-bufs (`Device::import_dma_bufs`), only where
         // the device's queries offer that import: it changes no other path, as only that import
@@ -753,6 +757,9 @@ impl Device {
         }
         if capabilities.raster_order {
             features = features.push_next(&mut raster_order);
+        }
+        if capabilities.tile_image_color_read {
+            features = features.push_next(&mut tile_image);
         }
         if enabled(ash::khr::vertex_attribute_divisor::NAME)
             || enabled(ash::ext::vertex_attribute_divisor::NAME)
@@ -1025,6 +1032,7 @@ impl Device {
             calibrated,
             feedback_loop: capabilities.feedback_loop,
             raster_order: capabilities.raster_order,
+            tile_image_color_read: capabilities.tile_image_color_read,
             shader_clip_distance: capabilities.features.core.shader_clip_distance == vk::TRUE,
             multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
             render_passes,

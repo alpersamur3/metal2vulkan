@@ -195,9 +195,6 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
         plane,
         plane_input,
     };
-    // The read is ordered between draws alone, by the consumer's barriers: overlapping fragments
-    // of one draw are not.
-    cx.precision.insert(PrecisionNote::UnorderedFetchWithinDraw);
     // No descriptor holds the attachment: the function reads it through the sampled-texture
     // array's element the consumer pushes for it (`PushField::FetchedColor`), a view of the
     // attachment's own texels, so an extended-range attachment's view holds no raw codes to
@@ -244,17 +241,29 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
             cx.families.fragment.inputs.insert(color, input);
         }
     }
-    // The alpha plane's input attachment (without `AttachmentFeedbackLoopLayout`, on the own
-    // inputs path) or its element of the second-plane array (`PushField::FetchedPlane`).
+    // The alpha plane's input attachment (without `AttachmentFeedbackLoopLayout`, or via
+    // `VK_EXT_shader_tile_image`) or its element of the second-plane array (`PushField::FetchedPlane`).
     if plane {
         if let Some(slot) = plane_input {
             cx.families.fragment.inputs.insert(slot, SampledType::Float);
         }
         let looped = VkFeature::AttachmentFeedbackLoopLayout;
-        if plane_input.is_none() || cx.profile.fields().enabled.features.contains(&looped) {
+        if plane_input.is_none()
+            || (cx.profile.fields().enabled.features.contains(&looped)
+                && !cx.inputs.tile_image_attachments)
+        {
             cx.families.fragment.plane_fetches.insert(color);
             cx.push.insert(PushField::FetchedPlane { color });
         }
+    }
+    // The read is ordered between draws alone by the consumer's barriers, except on the coherent
+    // `VK_EXT_shader_tile_image` path where every read of the color stays on-chip in rasterization
+    // order (both planes for `RGB10A8_2P_XR10`).
+    if !cx.inputs.tile_image_attachments
+        || !cx.families.fragment.in_place_colors.contains_key(&color)
+        || cx.families.fragment.plane_fetches.contains(&color)
+    {
+        cx.precision.insert(PrecisionNote::UnorderedFetchWithinDraw);
     }
     // A `float` color the device's view decodes, an 8-bit sRGB format's through its
     // sRGB EOTF: the interface records the color, whose pipeline notes the decode where the
