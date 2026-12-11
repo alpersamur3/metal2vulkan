@@ -898,6 +898,9 @@ impl CommandBuffer {
     pub fn wait_until_scheduled(&self) -> Result<(), Error> {
         not_in_scheduled_handler()?;
         let own = self.on_completion_thread();
+        if !own {
+            self.send();
+        }
         let mut state = self.state();
         while !(state.scheduled_ran
             || matches!(

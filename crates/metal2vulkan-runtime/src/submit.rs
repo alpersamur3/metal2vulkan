@@ -2091,12 +2091,12 @@ impl WorkState {
         }
     }
 
-    /// The first command buffer not yet scheduled of the FIFO at `index`, whose head waits for
-    /// room, every wait of its met: scheduled now, as it would be in a group held, its scheduled
-    /// handlers going to `joined`, and counted. One that presents a drawable (scheduled once
-    /// submitted), has nothing for the GPU, or ended has the queue sent through to it instead,
-    /// as its group would go at once.
-    fn hold(&mut self, index: usize, now: u64, counters: &Counters, joined: &mut Vec<Joined>) {
+    /// The first command buffer not yet held of the FIFO at `index`, whose head waits for
+    /// room, every wait of its met: marked held for room and counted, without firing its
+    /// scheduled handlers until `vkQueueSubmit2` succeeds. One that presents a drawable, has
+    /// nothing for the GPU, or ended has the queue sent through to it instead, as its group
+    /// would go at once.
+    fn hold(&mut self, index: usize, _now: u64, counters: &Counters, _joined: &mut Vec<Joined>) {
         let captured = &self.changes.captured;
         let fifo = &mut self.fifos[index];
         let Some(entry) = fifo.entries.iter_mut().find(|entry| entry.held.is_none()) else {
@@ -2109,11 +2109,6 @@ impl WorkState {
         if entry.error.is_some() || empty || pending.gpu.presents() {
             fifo.send_through = fifo.send_through.max(entry.place);
             return;
-        }
-        let scheduled = std::mem::take(&mut pending.handlers.scheduled);
-        entry.cb.scheduled(now, !scheduled.is_empty());
-        if !scheduled.is_empty() {
-            joined.push((Arc::clone(&entry.cb), scheduled));
         }
         self.holds += 1;
         entry.held = Some(self.holds);
@@ -2219,10 +2214,15 @@ impl WorkState {
                 ..
             }) = fifo.entries.pop_front()
             {
-                let scheduled = std::mem::take(&mut pending.handlers.scheduled);
-                cb.scheduled(now, !scheduled.is_empty());
-                if !scheduled.is_empty() {
-                    joined.push((Arc::clone(&cb), scheduled));
+                // When joining an open group (`fifo.group.is_some()`), defer scheduled handlers
+                // until `submit()` finishes `vkQueueSubmit2` for that group; otherwise there is
+                // no submission to wait for, so schedule it here before handing it to `ended`.
+                if fifo.group.is_none() {
+                    let scheduled = std::mem::take(&mut pending.handlers.scheduled);
+                    cb.scheduled(now, !scheduled.is_empty());
+                    if !scheduled.is_empty() {
+                        joined.push((Arc::clone(&cb), scheduled));
+                    }
                 }
                 fifo.behind_held(cb, pending, None, ended);
             }
@@ -2365,20 +2365,12 @@ impl WorkState {
         }
         let Some(Entry {
             cb,
-            pending: Some(mut pending),
-            held,
+            pending: Some(pending),
             ..
         }) = fifo.entries.pop_front()
         else {
             return Step::Staged;
         };
-        if held.is_none() && !pending.gpu.presents() {
-            let scheduled = std::mem::take(&mut pending.handlers.scheduled);
-            cb.scheduled(now, !scheduled.is_empty());
-            if !scheduled.is_empty() {
-                joined.push((Arc::clone(&cb), scheduled));
-            }
-        }
         group.finished.push((cb, pending, None));
         group.parts_of.push(group.starts.len());
         group.partial = false;
@@ -3469,15 +3461,16 @@ fn submit(core: &Core, value: u64, alone: Option<u64>, mut uploads: Vec<Upload>,
     }
     match ok {
         Ok(()) => {
-            // A command buffer that presents a drawable is scheduled now that the submission that
-            // signals the consumer's semaphores has passed `vkQueueSubmit2`: a present made from
-            // here, its own scheduled handlers' included, waits on a submitted signal. They run
-            // before the completion thread learns of it below, so before its completed handlers.
+            // Every non-error command buffer in the batch is scheduled strictly after
+            // `vkQueueSubmit2` succeeds: scheduled handlers (including CoreAnimation's
+            // IOSurface display-hold / RESOURCE_FLUSH and drawable presents) then observe the
+            // submitted GPU work rather than the prior frame, and run before the completion
+            // thread learns of the submission below (so always before completed handlers).
             // One whose submission failed is not scheduled; its scheduled handlers run as it
             // retires.
             let now = times::host_time();
             for (cb, pending, error) in &mut finished {
-                if error.is_none() && pending.gpu.presents() {
+                if error.is_none() {
                     let scheduled = std::mem::take(&mut pending.handlers.scheduled);
                     cb.scheduled(now, !scheduled.is_empty());
                     if !scheduled.is_empty() {

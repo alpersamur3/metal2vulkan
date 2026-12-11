@@ -5482,4 +5482,38 @@ pub(crate) mod on_device {
             drop((written, arena, device));
         });
     }
+
+    /// Every non-presenting command buffer's scheduled handlers and `wait_until_scheduled` run
+    /// strictly after `vkQueueSubmit2` succeeds (never before submission or while held for room).
+    #[test]
+    fn every_device_runs_scheduled_handlers_only_after_vk_queue_submit() {
+        each_device("command_scheduled_after_submit", |name, _, device| {
+            let mut arena = Arena::new(&device);
+            let written = arena.buffer();
+            let queue = queue(&device);
+            let before = device.counters().metrics().submissions;
+            let seen = Arc::new(Mutex::new(None));
+            let command_buffer = queue.command_buffer().expect("a command buffer");
+            fill(&command_buffer, &written, 9);
+            let (seen_in, counters) = (Arc::clone(&seen), device.counters().clone());
+            command_buffer
+                .add_scheduled_handler(move |_| {
+                    *lock(&seen_in) = Some(counters.metrics().submissions);
+                })
+                .expect("a handler");
+            command_buffer.commit().expect("a commit");
+            command_buffer
+                .wait_until_scheduled()
+                .expect("wait_until_scheduled");
+            let observed = lock(&seen).expect("scheduled handler ran before wait_until_scheduled returned");
+            assert!(
+                observed > before,
+                "{name}: scheduled handler ran before vkQueueSubmit2 (submissions {observed} <= {before})"
+            );
+            finished(name, &command_buffer);
+            assert_eq!(word(&written), 9, "{name}: the write done");
+            drop((command_buffer, queue));
+            drop((written, arena, device));
+        });
+    }
 }
