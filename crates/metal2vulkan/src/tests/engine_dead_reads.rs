@@ -228,13 +228,13 @@ fn a_raster_order_group_on_an_input_dead_after_specialization_takes_no_interlock
     assert_eq!(checked, cases.len());
 }
 
-/// A color input without an attachment is Metal's pipeline error whether or not the specialized
-/// body reads it (the module docs): `dfr_lacks` beside a pipeline of color 0 alone is
-/// `InvalidDescriptor(ColorAttachment)` at index 1, dead and live, on `lavapipe` and `moltenvk-m3`,
-/// compiled and keyed (`Device::render_variant_key`, which a runtime's creation asks first). With
-/// color 1 in the pipeline, the dead read compiles.
+/// OneiOS (rt patch 0003): a color input without an attachment reads zero, as iOS's Metal makes
+/// such pipelines (macOS's refuses them, the module docs): `dfr_lacks` beside a pipeline of color
+/// 0 alone is made, dead and live, on `lavapipe` and `moltenvk-m3`, compiled and keyed
+/// (`Device::render_variant_key`, which a runtime's creation asks first). With color 1 in the
+/// pipeline, the dead read compiles too.
 #[test]
-fn a_color_input_without_an_attachment_is_refused_dead_or_live() {
+fn a_color_input_without_an_attachment_reads_zero_dead_or_live() {
     let (Some(vs), Some(fs)) = (fixture("color_groups"), fixture("dfk_dead_rog")) else {
         return;
     };
@@ -257,11 +257,7 @@ fn a_color_input_without_an_attachment_is_refused_dead_or_live() {
             for (how, made) in [("compiled", compiled), ("keyed", keys)] {
                 let what = format!("{what}, {how}");
                 match made {
-                    Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
-                        index: 1,
-                        metal: MetalAnswer::NilWithError,
-                    })) => {}
-                    Ok(()) => misses.entry("made".into()).or_default().push(what),
+                    Ok(()) => {}
                     Err(e) => misses
                         .entry(format!("refused: {e}"))
                         .or_default()

@@ -40,7 +40,7 @@ use crate::cache::Hash256;
 use crate::cache::VariantKey;
 use crate::device::DeviceProfile;
 use crate::error::{
-    DescriptorError, DiagName, Error, Feature, InternalError, InternalKind, MetalAnswer,
+    DescriptorError, DiagName, Error, Feature, InternalError, InternalKind,
     Unsupported,
 };
 use crate::library::function::FunctionSource;
@@ -250,29 +250,15 @@ impl<'a> InputsFrom<'a> {
 /// 27.0.1). `InvalidDescriptor(ColorAttachment)` at the first index without one. An input its
 /// constants gate is no parameter of the specialized entry. Checked by both a stage's keys
 /// ([`stage_inputs`]) and its compile.
+///
+/// OneiOS (rt patch 0003): iOS's Metal makes such pipelines, and iOS 27's QuartzCore relies on it:
+/// `path_blit_frag_lph` reads its coverage mask at color 2 in passes without that attachment, and
+/// a refusal aborted the render server in `create_pipeline_state` (Droid-VM 0015 on the old
+/// runtime). A constant-index color input without an attachment reads zero of its form
+/// (`LoweringInputs::unattached_reads`, `lower::fragment::select_param`); this check is kept
+/// for no index.
 fn color_inputs_attached(spec: &air::Entry, inputs: InputsFrom<'_>) -> Result<(), Error> {
-    let InputsFrom::Fragment(pass, ..) = inputs else {
-        return Ok(());
-    };
-    for b in &spec.ep.params {
-        let ParamRole::ColorInput {
-            index: AbiInt::Const(color),
-            ..
-        } = b.role
-        else {
-            continue;
-        };
-        let attached = pass
-            .color_attachments
-            .get(color as usize)
-            .is_some_and(Option::is_some);
-        if !attached {
-            return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
-                index: color,
-                metal: MetalAnswer::NilWithError,
-            }));
-        }
-    }
+    let _ = (spec, inputs);
     Ok(())
 }
 
@@ -2468,6 +2454,31 @@ pub(crate) fn unattached_colors_written(
         .collect()
 }
 
+/// The colors the specialized fragment entry `spec` reads through a `[[color(n)]]` input of a
+/// constant index that a render pipeline whose color attachments are `colors` has no attachment
+/// for (`LoweringInputs::unattached_reads`).
+pub(crate) fn unattached_colors_read(
+    spec: &air::Entry,
+    colors: &[Option<ColorAttachmentDescriptor>],
+) -> BTreeSet<u32> {
+    if !matches!(spec.ep.stage, AbiStage::Fragment { .. }) {
+        return BTreeSet::new();
+    }
+    spec.ep
+        .params
+        .iter()
+        .filter_map(|b| match b.role {
+            ParamRole::ColorInput {
+                index: AbiInt::Const(a),
+                ..
+            } => Some(a),
+            _ => None,
+        })
+        .filter(|&a| colors.get(a as usize).copied().flatten().is_none())
+        .collect()
+}
+
+
 /// A fragment stage's lowering inputs under variant `v` on `p` that need no decoded entry: the
 /// key's, whether pass `d` rasterizes more than one sample (`LoweringInputs::multisampled`), and
 /// how its color attachments take float outputs (`LoweringInputs::color_writes`).
@@ -2654,6 +2665,7 @@ fn lower_inputs(
             (out.signed_color_attachments).extend(signed_colors_fetched(spec, d.color_attachments));
             out.unattached_colors =
                 unattached_colors_written(spec, d.color_attachments, d.alpha_to_coverage);
+            out.unattached_reads = unattached_colors_read(spec, d.color_attachments);
             let read = raw_indices_read(spec);
             out.viewport_index_varying = written.viewport && read.viewport;
             out.render_target_array_index_varying = written.layer && read.layer;

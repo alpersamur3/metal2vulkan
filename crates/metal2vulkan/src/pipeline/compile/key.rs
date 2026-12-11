@@ -372,6 +372,11 @@ pub fn function_key(
         h.bytes(b"unattached-colors")
             .bytes(format!("{:?}", inputs.unattached_colors).as_bytes());
     }
+    // Appended only when set, as `unattached_colors` is.
+    if !inputs.unattached_reads.is_empty() {
+        h.bytes(b"unattached-reads")
+            .bytes(format!("{:?}", inputs.unattached_reads).as_bytes());
+    }
     // Appended only when set; masks alike at every place of a quad as the one mask.
     match inputs.sample_mask {
         Some(m) if crate::pipeline::private_state::uniform(&m) => {

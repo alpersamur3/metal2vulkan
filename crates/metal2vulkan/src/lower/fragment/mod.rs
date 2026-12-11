@@ -189,6 +189,9 @@ pub struct FragmentPlan {
     /// When set, `inputs` are declared as `TileImageEXT` variables (`SPV_EXT_shader_tile_image`)
     /// rather than subpass `InputAttachment` descriptors.
     pub tile_image_inputs: bool,
+    /// The used color inputs of a color the pipeline has no attachment for
+    /// (`LoweringInputs::unattached_reads`), by parameter: each reads as zero of its form.
+    pub absent_colors: BTreeMap<u32, Form>,
     /// The function is in a raster order group: its body runs inside this interlock mode's
     /// critical section, called from the entry [`wrap_entry`] builds.
     pub interlock: Option<ExecMode>,
@@ -439,6 +442,22 @@ pub fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error
     if let ParamRole::Imageblock(_) = &b.role {
         return Err(Unsupported::imageblocks(ImageblockCause::FragmentData).into());
     }
+    // A color the pipeline has no attachment for: zero, and no input attachment.
+    if let ParamRole::ColorInput {
+        index: AbiInt::Const(color),
+        ..
+    } = b.role
+    {
+        if cx.inputs.unattached_reads.contains(&color) {
+            let ty = cx
+                .value_ty(Value::Arg(crate::air::ir::ArgIdx::new(b.param)))
+                .ok_or_else(|| cx.invariant("a color input without a type"))?;
+            let f = form_on(cx.entry, cx.profile, ty)
+                .map_err(|e| e.at_attachment(Attachment::Color(color)))?;
+            cx.families.fragment.absent_colors.insert(b.param, f);
+            return Ok(());
+        }
+    }
     let c = color::select_param(cx, b).map_err(|e| match b.role {
         ParamRole::ColorInput {
             index: AbiInt::Const(color),
@@ -501,6 +520,15 @@ pub fn param_value(
         .iter()
         .find(|c| c.param == b.param)
         .copied();
+    if let Some(form) = cx.plan.families.fragment.absent_colors.get(&b.param).copied() {
+        return match crate::lower::arith::legal::zero(&form.demote()) {
+            Some(k) => match crate::lower::arith::legal::materialize(fb, &k)? {
+                Some(x) => Ok(x),
+                None => Err(cx.fail("an unattached color's zero does not materialize")),
+            },
+            None => Err(cx.fail("an unattached color of a type without a zero")),
+        };
+    }
     match planned {
         Some(c) => color::value(cx, fb, c),
         None => Err(cx.fail(format!("parameter {} has no fragment value", b.param))),

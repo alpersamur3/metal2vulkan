@@ -530,6 +530,15 @@ pub struct LoweringInputs {
     /// (`NeedsInput(ColorWrites)`). Any other function compiles as without it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub unattached_colors: BTreeSet<u32>,
+    /// Colors the fragment function reads (a `[[color(n)]]` input of a constant index) that its
+    /// render pipeline has no attachment for, by color index. Metal makes such a pipeline:
+    /// iPadOS 27's QuartzCore makes `path_blit_frag_lph`, which reads its coverage mask at color 2,
+    /// for passes without the mask attachment, and its render server aborts when the pipeline is
+    /// refused. What the read returns there is not measured; the function declares no input
+    /// attachment for such a color and reads it as zero. `Device::compile_render_pipeline` sets it
+    /// for a `Function` fragment stage; empty for any other function, which compiles as without it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unattached_reads: BTreeSet<u32>,
     /// The render pipeline's private sample mask, its bits below the pipeline's sample count,
     /// ANDed with its private sample coverage's, by the window pixel's place in its 2x2 quad
     /// (index `(x & 1) | (y & 1) << 1`), which the fragment function applies itself: each return
