@@ -76,6 +76,12 @@ const DEVICE_TYPE: &[&str] = &["device_type", "deviceType"];
 /// The lines that may hold what the scan finds on them, each by its crate's path and its text
 /// with the comment removed and trimmed.
 const ALLOWED: &[(&str, &str)] = &[
+    // The small floor (floor.rs, `small`): what the host asks for a guest that draws with less,
+    // a watch's. It names no device: which devices are over it is decided by Vulkan's queries.
+    (
+        "metal2vulkan-runtime/src/floor.rs",
+        "*SMALL.get_or_init(|| std::env::var_os(\"M2V_SMALL_FLOOR\").is_some())",
+    ),
     // Unified memory, decided by Vulkan's device type alone (rule 2).
     (
         "metal2vulkan-runtime/src/device.rs",

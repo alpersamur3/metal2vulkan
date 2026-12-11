@@ -829,6 +829,28 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
 /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
 pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
 
+/// The small floor: what a host asks for (`M2V_SMALL_FLOOR` set in its environment) whose
+/// guest is a small system, a watch's, which draws with far less of Metal than a phone's. It
+/// takes a device the floor refuses for two things alone, as ARM's Mali-G78 is:
+/// `shaderOutputLayer` unreported ([`SMALL_WITHOUT`]: left off there, and a function that
+/// writes `Layer` is then refused by the translator), and compute workgroups of
+/// [`SMALL_WORKGROUP`] threads, not Metal's 1024 (the translator caps a kernel's threadgroup by
+/// the device's limit, and a dispatch of more is refused). A phone's system needs more of such
+/// a device than these (it blends into `R32Float`, which the G78 does not), so the floor
+/// itself stays where it is: [`REQUIRED`] and the limits are what they were.
+pub(crate) fn small() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SMALL.get_or_init(|| std::env::var_os("M2V_SMALL_FLOOR").is_some())
+}
+
+/// A compute workgroup's threads, in all and along each of the first two axes, under the
+/// small floor ([`small`]).
+pub(crate) const SMALL_WORKGROUP: u32 = 512;
+
+/// The one feature of [`REQUIRED`] that the small floor ([`small`]) does without, by its
+/// Vulkan name: enabled where the device reports it, as ever.
+pub(crate) const SMALL_WITHOUT: &str = "shaderOutputLayer";
+
 /// The feature device creation enables where the device reports it, for a vertex or
 /// post-tessellation vertex function's `[[clip_distance]]` and the render encoder's depth-range
 /// folding twin; the translator refuses clip distances on a device without it and the encoder
@@ -1541,6 +1563,11 @@ unsafe fn query(
 
 /// Decides from what [`query`] read.
 pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+    decide_under(device, small())
+}
+
+/// [`decide`] under the floor (`small` false) or the small floor ([`small`]).
+pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities, BelowFloor> {
     if device.version < VERSION {
         return Err(BelowFloor {
             missing: vec![Missing::Version(device.version)],
@@ -1566,7 +1593,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
     for feature in REQUIRED.iter().chain(portability) {
         if *(feature.field)(&mut reported) == vk::TRUE {
             *(feature.field)(&mut features) = vk::TRUE;
-        } else {
+        } else if !(small && vulkan_name(feature.member) == SMALL_WITHOUT) {
             missing.push(Missing::Feature {
                 structure: feature.structure,
                 member: vulkan_name(feature.member),
@@ -1574,6 +1601,11 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
         }
     }
     for (name, value, needed) in limits(device) {
+        let needed = if small && name.starts_with("maxComputeWorkGroup") {
+            needed.min(SMALL_WORKGROUP)
+        } else {
+            needed
+        };
         if value < needed {
             missing.push(Missing::Limit {
                 name,

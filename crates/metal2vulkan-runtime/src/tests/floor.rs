@@ -476,6 +476,44 @@ fn a_device_at_the_floor_is_above_it() {
     );
 }
 
+/// A device as ARM's Mali-G78 is: at the floor but for `shaderOutputLayer` and compute
+/// workgroups of 512 threads.
+fn under_the_floor_as_a_g78() -> Queried {
+    let mut device = at_the_floor();
+    device.features.vulkan12.shader_output_layer = vk::FALSE;
+    device.limits.max_compute_work_group_invocations = 512;
+    device.limits.max_compute_work_group_size = [512, 512, 512];
+    device
+}
+
+#[test]
+fn the_small_floor_takes_a_device_without_the_layer_output_and_with_workgroups_of_512() {
+    let device = under_the_floor_as_a_g78();
+    let below = crate::floor::decide_under(&device, false).expect_err("under the floor");
+    let named: Vec<String> = below.missing.iter().map(|m| format!("{m:?}")).collect();
+    assert_eq!(named.len(), 4, "{named:?}");
+    assert!(named[0].contains("shaderOutputLayer"), "{named:?}");
+    assert!(named[1..].iter().all(|m| m.contains("maxComputeWorkGroup")), "{named:?}");
+    let capabilities =
+        crate::floor::decide_under(&device, true).unwrap_or_else(|below| panic!("{below}"));
+    // Left off, not asked of the device: the translator refuses what would write `Layer`.
+    assert_eq!(capabilities.features.vulkan12.shader_output_layer, vk::FALSE);
+}
+
+#[test]
+fn the_small_floor_enables_the_layer_output_where_reported_and_is_the_floor_otherwise() {
+    let capabilities = crate::floor::decide_under(&at_the_floor(), true)
+        .unwrap_or_else(|below| panic!("{below}"));
+    assert_eq!(capabilities.features.vulkan12.shader_output_layer, vk::TRUE);
+    // Workgroups under 512 are under it too, and so is everything else the floor asks for.
+    let mut device = under_the_floor_as_a_g78();
+    device.limits.max_compute_work_group_invocations = 511;
+    assert!(crate::floor::decide_under(&device, true).is_err());
+    let mut device = under_the_floor_as_a_g78();
+    device.features.core.shader_int64 = vk::FALSE;
+    assert!(crate::floor::decide_under(&device, true).is_err());
+}
+
 #[test]
 fn each_missing_feature_is_named() {
     const V11: &str = "VkPhysicalDeviceVulkan11Features";
