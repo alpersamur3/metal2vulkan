@@ -113,6 +113,30 @@ fn metal_rules(
     p: &DeviceProfile,
 ) -> Option<[Option<ChannelWrite>; 4]> {
     let c = colors.get(attachment as usize).copied().flatten()?;
+    use crate::device::{FormatUsage, VkFeature};
+    if c.pixel_format == metal::PixelFormat::R32Float
+        && c.blending_enabled
+        && c.write_mask.contains(metal::ColorWriteMask::RED)
+        && c.source_rgb_blend_factor == metal::BlendFactor::One
+        && c.destination_rgb_blend_factor == metal::BlendFactor::One
+        && c.rgb_blend_operation == metal::BlendOperation::Add
+        && attachment < crate::pipeline::IN_PLACE_COLORS
+        && !p.supports_format(
+            crate::vk::Format::R32_SFLOAT,
+            FormatUsage::ColorAttachmentBlend,
+        )
+        && p.fields()
+            .enabled
+            .features
+            .contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
+        && !p
+            .fields()
+            .enabled
+            .features
+            .contains(&VkFeature::AttachmentFeedbackLoopLayout)
+    {
+        return Some([Some(ChannelWrite::OrderedAdd), None, None, None]);
+    }
     if word_color(attachment, &c, alpha_to_coverage, p).is_some() {
         return None;
     }
@@ -134,7 +158,9 @@ fn metal_rules(
 fn lowered(rule: ChannelWrite) -> ChannelWrite {
     match rule {
         _ if half_float(rule) => rule,
-        ChannelWrite::FloatNearestEven { .. } | ChannelWrite::BlendedNearestEven { .. } => rule,
+        ChannelWrite::FloatNearestEven { .. }
+        | ChannelWrite::BlendedNearestEven { .. }
+        | ChannelWrite::OrderedAdd => rule,
         _ => ChannelWrite::Device,
     }
 }

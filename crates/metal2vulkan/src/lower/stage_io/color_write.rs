@@ -49,13 +49,43 @@ use crate::spirv::ids::Value;
 /// Plan the write of a fragment function's output of form `f` to color attachment `color`
 /// (dual-source index 0), through an output variable (see the module docs). `nan_free`: every value the function returns there is a constant none of whose lanes is
 /// a NaN, which stores no NaN.
-pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
+pub(crate) fn plan(
+    cx: &mut SelectCx<'_>,
+    color: u32,
+    f: Form,
+    nan_free: bool,
+) -> Result<(), crate::error::Error> {
     if cx.stage != Stage::Fragment {
-        return;
+        return Ok(());
     }
     let Some(rules) = cx.inputs.color_writes.get(&color).copied() else {
-        return;
+        return Ok(());
     };
+    if rules[0] == Some(ChannelWrite::OrderedAdd) {
+        use crate::pipeline::sym::{PushField, SampledType};
+        if !cx.inputs.input_attachments.contains_key(&color) {
+            return Err(crate::error::Error::NeedsInput(
+                crate::error::RuntimeInput::OrderedColorInput,
+            ));
+        }
+        if f.float_fmt() != Some(FloatFmt::F32) || cx.inputs.multisampled {
+            return Err(crate::error::Unsupported::not_implemented(
+                crate::error::Feature::FramebufferFetch,
+            )
+            .into());
+        }
+        cx.families
+            .fragment
+            .inputs
+            .insert(color, SampledType::Float);
+        cx.families.fragment.in_place_colors.insert(color, false);
+        cx.push.insert(PushField::FetchedColor {
+            color,
+            texels: SampledType::Float,
+        });
+        cx.facts
+            .insert(crate::pipeline::facts::RuntimeFact::FramebufferFetch { color });
+    }
     cx.families
         .stage_io
         .interface
@@ -85,6 +115,7 @@ pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
             // The pipeline's rounding mode, which the function applies.
             (rule @ ChannelWrite::FloatNearestEven { .. }, Some(_)) => *slot = Some(rule),
             (ChannelWrite::BlendedNearestEven { .. }, _) => blended = true,
+            (ChannelWrite::OrderedAdd, _) => {}
             (_, Some(_)) => device = true,
         }
     }
@@ -98,7 +129,7 @@ pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
         cx.precision.insert(PrecisionNote::DeviceNanEncoding);
     }
     if !lanes.iter().any(Option::is_some) {
-        return;
+        return Ok(());
     }
     let sp = &mut cx.families.stage_io;
     sp.rounded.insert(color, lanes);
@@ -106,6 +137,7 @@ pub(crate) fn plan(cx: &mut SelectCx<'_>, color: u32, f: Form, nan_free: bool) {
     if let Err(at) = listed.binary_search(&color) {
         listed.insert(at, color);
     }
+    Ok(())
 }
 
 /// Whether the device stores the NaN a fragment function writes to a half-float channel from its
@@ -124,6 +156,29 @@ pub(crate) fn round(
     f: Form,
     x: Value,
 ) -> BResult<Value> {
+    if cx
+        .plan
+        .families
+        .stage_io
+        .interface
+        .color_writes
+        .get(&color)
+        .is_some_and(|rules| rules[0] == Some(ChannelWrite::OrderedAdd))
+    {
+        let previous = crate::lower::fragment::input::texel(cx, fb, color)?;
+        let red = fb.composite_extract(previous, &[0])?;
+        let source = if f.lanes == 1 {
+            x
+        } else {
+            fb.composite_extract(x, &[0])?
+        };
+        let sum = fb.binary_no_contraction(crate::spirv::ir::BinOp::FAdd, source, red)?;
+        return if f.lanes == 1 {
+            Ok(sum)
+        } else {
+            fb.composite_insert(sum, x, &[0])
+        };
+    }
     let Some(rules) = cx.plan.families.stage_io.rounded.get(&color).copied() else {
         return Ok(x);
     };

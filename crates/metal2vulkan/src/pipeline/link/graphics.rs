@@ -520,7 +520,14 @@ pub fn graphics_state(
                     });
                     let keeps_zero =
                         fs.is_some_and(|f| color_writes::keeps_zero(&f.io, index as u32, a));
-                    let replaced = stored && color_writes::replaces(a) && !keeps_zero;
+                    let ordered_add = fs
+                        .and_then(|f| f.io.color_writes.get(&(index as u32)))
+                        .is_some_and(|rules| {
+                            rules[0]
+                                == Some(crate::pipeline::lower_inputs::ChannelWrite::OrderedAdd)
+                        });
+                    let replaced =
+                        ordered_add || (stored && color_writes::replaces(a) && !keeps_zero);
                     // An extended-range attachment no first output writes (every attachment of a
                     // pipeline without a fragment function) is left as it is, as Metal leaves an
                     // unwritten attachment (the module docs), so its blend changes nothing: it

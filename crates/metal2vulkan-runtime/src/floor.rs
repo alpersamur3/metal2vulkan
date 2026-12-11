@@ -262,6 +262,8 @@ pub(crate) fn shader_extension(name: &CStr) -> Option<VkExtension> {
         Some(VkExtension::KhrMaintenance8)
     } else if name == ash::ext::line_rasterization::NAME {
         Some(VkExtension::ExtLineRasterization)
+    } else if name == ash::ext::rasterization_order_attachment_access::NAME {
+        Some(VkExtension::ExtRasterizationOrderAttachmentAccess)
     } else if name == ash::ext::attachment_feedback_loop_layout::NAME {
         Some(VkExtension::ExtAttachmentFeedbackLoopLayout)
     } else if name == ash::ext::border_color_swizzle::NAME {
@@ -997,6 +999,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
     PORTABILITY_STATED,
     OPTIONAL,
     ATTACHMENT_READS,
+    RASTER_ORDER,
     STEP_RATES,
     MIN_LOD_CLAMPS,
     FILL_MODES,
@@ -1029,6 +1032,7 @@ pub(crate) fn creation_extensions() -> impl Iterator<Item = &'static CStr> {
     (DEVICE_EXTENSIONS.iter())
         .chain(OPTIONAL_EXTENSIONS)
         .chain(ATTACHMENT_READ_EXTENSIONS)
+        .chain(RASTER_ORDER_EXTENSIONS)
         .chain(BORDER_SWIZZLE_EXTENSIONS)
         .chain(BARYCENTRIC_EXTENSIONS)
         .chain(INDIRECT_COMMANDS)

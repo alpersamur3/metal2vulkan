@@ -2098,6 +2098,14 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
     let Error::Translation { error: inner, .. } = error else {
         return false;
     };
+    if matches!(
+        inner,
+        metal2vulkan::error::Error::NeedsInput(
+            metal2vulkan::error::RuntimeInput::OrderedColorInput
+        )
+    ) {
+        return true;
+    }
     let metal2vulkan::error::Error::Unsupported(u) = inner else {
         return false;
     };

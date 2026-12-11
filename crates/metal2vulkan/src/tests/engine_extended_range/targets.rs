@@ -1206,3 +1206,66 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
         assert!(is_format_refusal(&e), "bgr10 unordered {name}: {e:?}");
     }
 }
+
+#[test]
+fn ordered_r32_add_reads_the_input_only_without_native_blend() {
+    use crate::device::{Device, VkExtension, VkFeature};
+    let Some(bc) = fixture() else { return };
+    let mut desc = crate::pipeline::testing::description("lavapipe").unwrap();
+    desc.features
+        .remove(&VkFeature::AttachmentFeedbackLoopLayout);
+    desc.extensions
+        .insert(VkExtension::ExtRasterizationOrderAttachmentAccess);
+    let r = pipeline_of(PixelFormat::R32Float, ColorWriteMask::RED, true);
+    for (native, ordered) in [(false, false), (false, true), (true, false), (true, true)] {
+        if ordered {
+            desc.features.insert(VkFeature::RasterizationOrderColorAttachmentAccess);
+        } else {
+            desc.features.remove(&VkFeature::RasterizationOrderColorAttachmentAccess);
+        }
+        let flags = &mut desc
+            .formats
+            .formats
+            .get_mut(&vk::Format::R32_SFLOAT)
+            .unwrap()
+            .optimal_tiling;
+        let bit = vk::FormatFeatureFlags2::COLOR_ATTACHMENT_BLEND.as_raw();
+        *flags = vk::FormatFeatureFlags2::from_raw(if native {
+            flags.as_raw() | bit
+        } else {
+            flags.as_raw() & !bit
+        });
+        let dev = Device::from_queries(desc.clone()).unwrap();
+        let p = dev.profile();
+        let v = compile(&bc, "rt6_fill_vertex", p).unwrap();
+        let mut inputs = fragment_inputs(&r, p);
+        if ordered && !native {
+            assert!(matches!(
+                compile_with(&bc, "rt6_fill_rgba32float", p, &inputs),
+                Err(Error::NeedsInput(RuntimeInput::OrderedColorInput))
+            ));
+        }
+        inputs.input_attachments =
+            crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, p);
+        let f = compile_with(&bc, "rt6_fill_rgba32float", p, &inputs).unwrap();
+        let linked = link(&[&v, &f], &render(&r), p);
+        if !native && !ordered {
+            assert!(f.interface.in_place_colors.is_empty());
+            assert!(matches!(linked, Err(Error::Unsupported(_))));
+            continue;
+        }
+        let linked = linked.unwrap();
+        let color = linked.graphics.as_ref().unwrap().color_attachments[0].unwrap();
+        assert_eq!(color.format, vk::Format::R32_SFLOAT);
+        assert_eq!(color.blend.is_some(), native);
+        assert_eq!(
+            f.requirements
+                .features
+                .contains(&VkFeature::RasterizationOrderColorAttachmentAccess),
+            !native
+        );
+        assert_eq!(!f.interface.in_place_colors.is_empty(), !native);
+        let words = relocate(&f, &linked.table).unwrap();
+        check_words_valid(&words, &f.requirements, p).unwrap();
+    }
+}
