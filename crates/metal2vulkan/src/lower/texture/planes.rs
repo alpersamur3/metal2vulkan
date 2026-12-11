@@ -1,5 +1,5 @@
 //! The two-plane formats held as their planes (`metal::format::plane_formats`: `YCBCR10_420_2P`,
-//! `RGB8_420_2P`, `RGB8_444_2P`, `YCBCR8_444_2P`): a function's reads, samples and gathers of such
+//! `YCBCR8_420_2P`, `RGB8_420_2P`, `RGB8_444_2P`, `YCBCR8_444_2P`): a function's reads, samples and gathers of such
 //! a texture, its texels read from its two planes as Metal reads them. And `RGB10A8_2P_XR10`, whose
 //! own image is its color plane and whose second plane (`metal::format::second_plane`, an
 //! `R8Unorm` image read with its byte in every lane) its alpha: at the same sites a texel's alpha
@@ -1595,8 +1595,9 @@ mod tests {
 
     /// The two-plane formats whose handles carry shape bits: those held as their planes and those
     /// the next to be held, by raw value.
-    const SHAPED: [(PixelFormat, u32); 4] = [
+    const SHAPED: [(PixelFormat, u32); 5] = [
         (PixelFormat::YCBCR104202P, 0),
+        (PixelFormat::YCBCR84202P, 1 << 19),
         (PixelFormat::RGB84202P, 1 << 19 | 1 << 22),
         (
             PixelFormat::RGB84442P,
@@ -1620,6 +1621,7 @@ mod tests {
             handle_kind(&f).1 | HANDLE_FULL_RANGE | 5
         };
         assert_eq!(vector(PixelFormat::YCBCR104202P), 0x3001_0005);
+        assert_eq!(vector(PixelFormat::YCBCR84202P), 0x3009_0005);
         assert_eq!(vector(PixelFormat::RGB84202P), 0x3049_0005);
         assert_eq!(vector(PixelFormat::RGB84442P), 0x3079_0005);
         assert_eq!(vector(PixelFormat::YCBCR84442P), 0x3039_0005);
