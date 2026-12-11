@@ -8,7 +8,8 @@
 //! `RGB10A8_2P_XR10`'s color plane is written as `BGR10_XR`'s, but for its two alpha bits, zeros
 //! as Metal writes them, and its alpha lane, which holds the clamped source alpha where Vulkan
 //! blends there, read by the blend's `SRC_ALPHA` factors (`pipeline::extended_blend`) with the
-//! bits blended to zeros. Its alpha plane, a color attachment of its own
+//! bits blended to zeros. Fixed-function multiply uses the alpha lane for XR black instead
+//! (`pipeline::extended_blend::fixed_plane_multiply`). Its alpha plane, a color attachment of its own
 //! (`ExtendedUnormColor::plane`), takes an output of its own beside it ([`plane_value`]): the
 //! alpha's byte (the output rounded to `half`, clamped to `[0, 1]`, a NaN 0, `RoundHalfEven(a *
 //! 255)`) over 255, or under a blend of the alpha other than one and zero, added, the clamped
@@ -44,7 +45,8 @@ use crate::metal::format::{extended_unorm_field, ExtendedRange};
 use crate::metal::{BlendFactor, BlendOperation, PixelFormat};
 use crate::pipeline::artifact::PrecisionNote;
 use crate::pipeline::extended_blend::{
-    covered, notes, shader_blend_needs_dst_alpha, shader_blend_supported,
+    covered, fixed_plane_multiply, notes, plane_multiply, shader_blend_needs_dst_alpha,
+    shader_blend_supported,
 };
 use crate::pipeline::facts::RuntimeFact;
 use crate::pipeline::lower_inputs::{ExtendedUnormBlend, ExtendedUnormColor};
@@ -98,7 +100,7 @@ pub(super) fn plan(
         return Err(Unsupported::not_implemented(Feature::Format).into());
     }
     if let Some(b) = e.blend {
-        if covered(e.pixel_format, &b) {
+        if covered(e.pixel_format, &b) || fixed_plane_multiply(e.pixel_format, &b, cx.profile) {
             cx.precision.extend(notes(e.pixel_format, &b));
         } else if shader_blend_supported(e.pixel_format, &b) {
             plan_shader_blend(cx, color, e, &b)?;
@@ -246,6 +248,12 @@ pub(super) fn encode(
             false => per_lane_f(fb, [1.0; 4])?,
         };
         return fb.vector_shuffle(fractions, alpha_val, &[0, 1, 2, 7]);
+    }
+    if e.blend.is_some_and(|b| plane_multiply(e.pixel_format, &b)) {
+        let one = per_lane_f(fb, [1.0; 4])?;
+        let inv = fb.binary(BinOp::FSub, one, v)?;
+        let black = per_lane_f(fb, [(384.0 / m) as f32; 4])?;
+        return fb.vector_shuffle(inv, black, &[0, 1, 2, 7]);
     }
     let blended = e.blend.is_some_and(|b| !b.stores_source(e.pixel_format));
     let fractions = match e.blend {

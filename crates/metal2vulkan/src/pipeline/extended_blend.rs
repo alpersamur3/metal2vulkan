@@ -39,7 +39,8 @@
 //! alpha, the function writing the source's alpha in every lane, so Vulkan's color factors read
 //! Metal's alpha factors (the destination alpha as `DST_COLOR`, the blend color's alpha as
 //! `CONSTANT_ALPHA`). It is a blend of 8-bit UNORM codes, as any `RGBA8Unorm` attachment's, so it
-//! carries no note of its own.
+//! carries no note of its own. Without ordered reads, [`plane_multiply`] also covers a source
+//! factor of destination color with a zero destination term on the two-plane format.
 //!
 //! Metal's blend (measured on an Apple M3 Max under macOS 27.0.1) clamps its source and
 //! destination, each color channel to the values of codes 0 and 1022 and alpha to `[0, 1]`, blends
@@ -75,7 +76,7 @@ use crate::vk;
 /// takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExtendedBlend {
-    /// The blend state: a source factor of one, the destination factors Metal's.
+    /// The blend state for the encoded color output.
     pub(crate) state: BlendState,
     /// The second output the function writes for the blend, per channel of the image, where its
     /// factors read one that is not Metal's own (`LoweringInputs::rotated_factors`).
@@ -308,6 +309,31 @@ pub(crate) fn covered(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
     reads(pf, b, false).is_some()
 }
 
+/// Two-plane RGB multiply. The separate alpha plane keeps Metal's alpha equation.
+pub(crate) fn plane_multiply(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
+    pf == PixelFormat::RGB10A82PXR10
+        && b.rgb_operation == BlendOperation::Add
+        && b.source_rgb == BlendFactor::DestinationColor
+        && b.destination_rgb == BlendFactor::Zero
+}
+
+/// Without ordered reads, put XR black in the color plane's spare alpha lane.
+/// For a mask `s` in `[0, 1]` and normalized destination code `d`, the product
+/// encodes as `(1 - s) * (384 / 1023) + s * d`. UNORM clamps wider factors
+/// (see `ExtendedRangeBlendWindow`).
+pub(crate) fn fixed_plane_multiply(
+    pf: PixelFormat,
+    b: &ExtendedUnormBlend,
+    p: &DeviceProfile,
+) -> bool {
+    plane_multiply(pf, b)
+        && !p
+            .fields()
+            .enabled
+            .features
+            .contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
+}
+
 /// Whether `f` is a blend factor shader-emulated extended-range blending evaluates in the
 /// fragment shader (every factor reading only source or destination channels, no blend-constant
 /// push field or second dual-source output).
@@ -498,6 +524,19 @@ pub(crate) fn extended_blend_for(
         return Err(refused());
     }
     let b = ExtendedUnormBlend::of(a);
+    if fixed_plane_multiply(pf, &b, p) {
+        return Ok(Some(ExtendedBlend {
+            state: BlendState {
+                src_color: V::SRC_ALPHA,
+                dst_color: V::ONE_MINUS_SRC_COLOR,
+                color_op: vk::BlendOp::ADD,
+                src_alpha: V::ZERO,
+                dst_alpha: V::ZERO,
+                alpha_op: vk::BlendOp::ADD,
+            },
+            lanes: None,
+        }));
+    }
     let (reads, [rgb_op, alpha_op]) = reads(pf, &b, first_alpha).ok_or_else(refused)?;
     let synthesized = reads.iter().any(|r| matches!(r, Read::Synthesized(..)));
     let factor = |r: Read| match r {
