@@ -313,6 +313,9 @@ struct Planes {
     /// sampled view: an alpha plane's, read with its byte in every lane (the mapping
     /// `metal::format::second_plane` names). It goes before the plane's image.
     element: Option<vk::ImageView>,
+    /// Lazily allocated `RGBA32Float` backing image for rendering into `RGB8_444_2P`; its sampled
+    /// view is placed in the luma texture's second set-1 element (`luma_index + TEXTURES`).
+    render_target: Mutex<Option<Texture>>,
 }
 
 impl Drop for Planes {
@@ -1469,7 +1472,13 @@ impl Drop for TextureInner {
         }
         match (self.index, &self.body) {
             (Some(at), Body::Image(image)) => {
-                let second = image.attachment_reads;
+                let has_ycbcr_rt = self.planes.as_mut().is_some_and(|p| {
+                    p.render_target
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some()
+                });
+                let second = image.attachment_reads || has_ycbcr_rt;
                 core.pool.release(core, Free::TextureIndex(at, second));
             }
             (Some(at), Body::Texels(_)) => core.pool.release(core, Free::TexelIndex(at)),
@@ -6076,6 +6085,59 @@ impl Texture {
         self.view(pixel_format, texture_type, levels, slices, swizzle, index)
     }
 
+    /// Lazily allocates and returns `(rgba32f_rt, chroma, rt_set1_index)` for an `RGB8_444_2P`
+    /// texture with `RenderTarget` usage; `Ok(None)` for any other format. Places `rt`'s sampled
+    /// view in the luma texture's second set-1 element (`luma_index + TEXTURES`), requiring no
+    /// extra consumer texture index.
+    pub(crate) fn ycbcr_render_target(
+        &self,
+        device: &Device,
+    ) -> Result<Option<(Texture, Texture, u32)>, Error> {
+        let d = &self.inner.descriptor;
+        if d.pixel_format != PixelFormat::RGB84442P {
+            return Ok(None);
+        }
+        if !d.usage.contains(TextureUsage::RENDER_TARGET) {
+            return Err(Error::Refused(Refusal::AttachmentUsage {
+                pixel_format: d.pixel_format,
+            }));
+        }
+        let (Some(planes), Some(luma_at)) = (&self.inner.planes, self.inner.index) else {
+            return Ok(None);
+        };
+        let core = &self.inner.core;
+        if !core.arrays.owns_texture(luma_at) {
+            return Err(Error::Refused(Refusal::TextureIndex {
+                index: Some(luma_at.0),
+            }));
+        }
+        let rt_index = luma_at.0 + crate::floor::TEXTURES;
+        let mut guard = lock(&planes.render_target);
+        if let Some(rt) = guard.as_ref() {
+            return Ok(Some((rt.clone(), planes.plane.clone(), rt_index)));
+        }
+        let mut rt_desc = TextureDescriptor::new(
+            TextureType::Type2D,
+            PixelFormat::RGBA32Float,
+            d.width,
+            d.height,
+        );
+        rt_desc.usage = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
+        rt_desc.storage_mode = StorageMode::Private;
+        let rt = device.new_texture_for_views(&rt_desc)?;
+        let rt_view = rt
+            .inner
+            .imaged()
+            .sampled
+            .expect("SHADER_READ RGBA32Float backing target has sampled view");
+        // SAFETY: set 1 holds `SAMPLED_ELEMENTS = 2 * TEXTURES`; `luma_at` is owned above; `rt` is
+        // kept in `planes.render_target` until `self` drops and vacates `luma_at` with
+        // `second = true`; `rt` is in `SHADER_READ_ONLY_OPTIMAL` whenever `StoreRgb84442p` reads it.
+        unsafe { core.arrays.place_shadow(&core.device, luma_at, rt_view) };
+        *guard = Some(rt.clone());
+        Ok(Some((rt, planes.plane.clone(), rt_index)))
+    }
+
     /// The view [`Texture::new_texture_view_with_swizzle`] makes, of `swizzle` where the call
     /// states one, else reading as this texture does ([`Texture::new_texture_view`]).
     fn view(
@@ -8585,19 +8647,25 @@ impl Buffer {
             return planes_gap(YCbCrPlanesGap::SecondPlaneArray);
         }
         // A plane texture holds no image a pass renders or a shader writes (Vulkan's YCbCr
-        // conversion image takes neither an attachment nor a storage view), so a descriptor that
-        // declares those usages beside `ShaderRead` is made as the planes alone: the texture
-        // answers the descriptor with the two bits dropped, and a pass that renders into it is
-        // refused at `attachment` (the texture holds no `RenderTarget` usage) where the make used
-        // to answer nil. Photos on iOS 26.1 asks for an `RGB8_420_2P` (540) texture over a
-        // surface's plane 0 with usage `ShaderRead | ShaderWrite | RenderTarget` and only samples
-        // it, and the full-size view drew black where the make was refused (tiann/iDroid#193).
-        let declared = d.usage & (TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE);
+        // conversion image takes neither an attachment nor a storage view), except `RGB8_444_2P`
+        // which renders via a lazy private `RGBA32Float` target and repacks both planes at store.
+        // For other formats a descriptor declaring those usages beside `ShaderRead` drops them
+        // (Photos on iOS 26.1 asks for `RGB8_420_2P` with all three usages and only samples it,
+        // tiann/iDroid#193).
+        let renders_444 = pf == PixelFormat::RGB84442P;
+        let dropped_bits = match renders_444 {
+            true => TextureUsage::SHADER_WRITE,
+            false => TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE,
+        };
+        let declared = d.usage & dropped_bits;
         if !declared.is_empty() {
-            // A descriptor that asks only to write or render is still refused: made as its
-            // planes alone it would answer an empty usage, which `attachment` reads as Metal's
-            // Unknown, and a color pass could attach its luma plane alone.
-            if !d.usage.contains(TextureUsage::SHADER_READ) {
+            // A descriptor that asks only to write or render (except `RGB8_444_2P` render target)
+            // is still refused: made as its planes alone it would answer an empty usage, which
+            // `attachment` reads as Metal's Unknown, and a color pass could attach its luma plane
+            // alone.
+            if !d.usage.contains(TextureUsage::SHADER_READ)
+                && !(renders_444 && d.usage.contains(TextureUsage::RENDER_TARGET))
+            {
                 let cause = if declared.contains(TextureUsage::RENDER_TARGET) {
                     YCbCrPlanesGap::RenderTarget
                 } else {
@@ -8620,18 +8688,22 @@ impl Buffer {
             }));
         }
         let word = TextureWord::of_ycbcr(pf, d.swizzle, range, matrix).ok_or_else(gap)?;
-        let read = TextureUsage::SHADER_READ;
+        let keep_rt = renders_444 && d.usage.contains(TextureUsage::RENDER_TARGET);
+        let plane_usage = match keep_rt {
+            true => TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET,
+            false => TextureUsage::SHADER_READ,
+        };
         let chroma = TextureDescriptor {
             pixel_format: chroma,
             width: d.width.div_ceil(1 + u32::from(halved[0])),
             height: d.height.div_ceil(1 + u32::from(halved[1])),
-            usage: read,
+            usage: plane_usage,
             ..d
         };
         let chroma = self.texture_over(&chroma, Reach::Views, planes[1], Unplaced::Copy, None)?;
         let luma = TextureDescriptor {
             pixel_format: luma,
-            usage: read,
+            usage: plane_usage,
             ..d
         };
         let answered = Answered {
@@ -8640,6 +8712,7 @@ impl Buffer {
             planes: Box::new(Planes {
                 plane: chroma,
                 element: None,
+                render_target: Mutex::new(None),
             }),
         };
         let (offset, bytes_per_row) = planes[0];
@@ -8715,6 +8788,7 @@ impl Buffer {
             planes: Box::new(Planes {
                 plane: alpha,
                 element,
+                render_target: Mutex::new(None),
             }),
         };
         let (offset, bytes_per_row) = planes[0];
