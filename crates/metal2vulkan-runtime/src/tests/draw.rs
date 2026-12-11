@@ -218,6 +218,65 @@ pub(crate) mod on_device {
             .unwrap_or_else(|error| panic!("{name}: {error}"))
     }
 
+    /// Whether the translator's profile of `device` reports
+    /// `vertexPipelineStoresAndAtomics`, which a vertex function's stores to a buffer or a
+    /// storage texture need, and so do the binds an indirect command buffer's vertex function
+    /// encodes (`crate::floor::VERTEX_STORES`).
+    pub(crate) fn vertex_stores(device: &Device) -> bool {
+        (device.core().translator.profile().enabled().features)
+            .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+    }
+
+    /// The state of `d` on `device`, its main pipelines finished, or `None` where the device does
+    /// not report `vertexPipelineStoresAndAtomics` and the vertex function therefore cannot store:
+    /// the make is refused, its feature named (`storing`), and the test does the work it can
+    /// without the stores. Where the device reports it, the state is made as [`state`] makes it.
+    pub(crate) fn storing_state(
+        name: &str,
+        device: &Device,
+        d: &RenderPipelineDescriptor,
+    ) -> Option<RenderPipelineState> {
+        let stores = vertex_stores(device);
+        match device.new_render_pipeline_state(d, crate::tests::no_constexpr_samplers) {
+            Ok(state) => {
+                assert!(
+                    stores,
+                    "{name}: a storing state made without vertexPipelineStoresAndAtomics"
+                );
+                (state.finish_pipeline())
+                    .unwrap_or_else(|error| panic!("{name}: finished: {error}"));
+                Some(state)
+            }
+            Err(Error::Translation {
+                error: metal2vulkan::error::Error::Unsupported(u),
+                ..
+            }) if !stores && storing(&u) => {
+                println!("{name}: no vertexPipelineStoresAndAtomics; the storing state is refused");
+                None
+            }
+            Err(error) => panic!("{name}: {error}"),
+        }
+    }
+
+    /// Whether `u`'s needs name `vertexPipelineStoresAndAtomics`: a direct store's refusal names
+    /// `Feature::StageStoresAndAtomics`, a vertex storage texture's
+    /// `Feature::StorageTextureInVertexStage`, and an indirect command buffer's
+    /// `Feature::GpuEncodedIndirectCommands`, each with this capability.
+    pub(crate) fn storing(u: &metal2vulkan::error::Unsupported) -> bool {
+        use metal2vulkan::error::{Capability, Needs};
+        match &u.needs {
+            Needs::AnyOf(alternatives) => alternatives.iter().flatten().any(|capability| {
+                matches!(
+                    capability,
+                    Capability::Feature(
+                        metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics
+                    )
+                )
+            }),
+            _ => false,
+        }
+    }
+
     /// Shared buffers in one block, 256 bytes apart.
     pub(crate) struct Buffers {
         block: Block,
@@ -534,8 +593,17 @@ pub(crate) mod on_device {
                 draw(encoder.draw_primitives(PrimitiveType::Triangle, 6, 3, 1, 0));
             }
             // Through several, the function selecting none: viewport 0, past the range.
-            draw(encoder.set_viewports(&[past[0].1, at(0.0, 0.0, side, side)]));
-            draw(encoder.draw_primitives(PrimitiveType::Triangle, 6, 3, 1, 0));
+            if device.core().multi_viewport {
+                draw(encoder.set_viewports(&[past[0].1, at(0.0, 0.0, side, side)]));
+                draw(encoder.draw_primitives(PrimitiveType::Triangle, 6, 3, 1, 0));
+            } else {
+                assert!(matches!(
+                    encoder.set_viewports(&[past[0].1, at(0.0, 0.0, side, side)]),
+                    Err(Error::Unsupported(Gap::Draw {
+                        kind: DrawKind::Viewports
+                    }))
+                ));
+            }
             // Wider than the largest, over the target: no Vulkan viewport maps clip space as it
             // does.
             assert_eq!(
@@ -806,6 +874,24 @@ pub(crate) mod on_device {
             draw(encoder.set_depth_stencil_state(Some(&always)));
             draw(encoder.set_viewport(range(-1.0, 1.0)));
             let zs = [0.0, 0.25, 0.5, 0.75, 1.0, -0.5, 1.5, -0.01];
+            if !device.core().shader_clip_distance {
+                assert!(
+                    matches!(
+                        column(&mut encoder, 0, (tint(zs[0]), None)),
+                        Err(Error::Unsupported(Gap::Draw {
+                            kind: DrawKind::Viewport
+                        }))
+                    ),
+                    "{name}: expected DrawKind::Viewport without shaderClipDistance"
+                );
+                encoder.end_encoding();
+                assert_eq!(
+                    counters.metrics().depth_range_twins - before.depth_range_twins,
+                    0,
+                    "{name}: no twin without shaderClipDistance"
+                );
+                return;
+            }
             // The first draw makes the twin and its pipeline: the stall the README records.
             let began = std::time::Instant::now();
             draw(column(&mut encoder, 0, (tint(zs[0]), None)));
@@ -2412,6 +2498,23 @@ pub(crate) mod on_device {
         // Three vertices from 2, two instances from 1: slots 10 to 12 and 18 to 20.
         let (start, count, instances, base) = (2u32, 3u32, 2u32, 1u32);
         each_device("draw_vertex_stores", |name, _, device| {
+            if !device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+            {
+                assert!(
+                    matches!(
+                        device.new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers),
+                        Err(Error::Translation { .. })
+                    ),
+                    "{name}: expected vertex-store refusal without vertexPipelineStoresAndAtomics"
+                );
+                return;
+            }
             let state = state(name, &device, &d);
             let mut buffers = Buffers::new(&device);
             let color = target(
@@ -2468,6 +2571,23 @@ pub(crate) mod on_device {
         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
         d.rasterization_enabled = false;
         each_device("draw_amplification_count", |name, _, device| {
+            if !device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+            {
+                assert!(
+                    matches!(
+                        device.new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers),
+                        Err(Error::Translation { .. })
+                    ),
+                    "{name}: expected vertex-store refusal without vertexPipelineStoresAndAtomics"
+                );
+                return;
+            }
             let state = state(name, &device, &d);
             let mut buffers = Buffers::new(&device);
             let color = target(

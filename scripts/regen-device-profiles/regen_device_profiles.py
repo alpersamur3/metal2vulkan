@@ -114,9 +114,9 @@ RUNTIME_FLOOR = {
             "shaderStorageImageExtendedFormats", "samplerAnisotropy",
             "shaderImageGatherExtended", "shaderInt16", "independentBlend",
             "fragmentStoresAndAtomics", "logicOp", "fullDrawIndexUint32", "imageCubeArray",
-            "depthBiasClamp", "drawIndirectFirstInstance", "depthClamp", "shaderClipDistance",
-            "tessellationShader", "shaderTessellationAndGeometryPointSize", "largePoints",
-            "dualSrcBlend", "sampleRateShading", "vertexPipelineStoresAndAtomics", "multiViewport",
+            "depthBiasClamp", "drawIndirectFirstInstance", "depthClamp",
+            "tessellationShader", "largePoints",
+            "dualSrcBlend", "sampleRateShading",
             "occlusionQueryPrecise")},
         "VkPhysicalDeviceVulkan11Features": {member: True for member in (
             "storageBuffer16BitAccess", "multiview", "shaderDrawParameters")},
@@ -142,8 +142,7 @@ RUNTIME_FLOOR = {
             "shaderDemoteToHelperInvocation", "shaderTerminateInvocation",
             "shaderZeroInitializeWorkgroupMemory", "synchronization2", "dynamicRendering",
             "pipelineCreationCacheControl", "maintenance4")},
-        "VkPhysicalDeviceRobustness2FeaturesEXT": {"nullDescriptor": True,
-                                                   "robustImageAccess2": True},
+        "VkPhysicalDeviceRobustness2FeaturesEXT": {"nullDescriptor": True},
         "VkPhysicalDeviceLineRasterizationFeaturesEXT": {"bresenhamLines": True},
     },
     "properties": {

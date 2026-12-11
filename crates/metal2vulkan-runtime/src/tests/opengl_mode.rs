@@ -165,8 +165,17 @@ mod on_device {
     }
 
     /// Asserts that `device` refuses a rasterizing state of the `void` vertex function without
-    /// OpenGL mode as the translator's link does, with or without a fragment function.
+    /// OpenGL mode as the translator's link does, with or without a fragment function (or with
+    /// `StageStoresAndAtomics` on devices without `vertexPipelineStoresAndAtomics`, since
+    /// `void_store_vertex` writes to a device buffer before linking).
     fn refuses_the_void_vertex_function(name: &str, device: &Device, library: &Library) {
+        let vertex_stores = device
+            .core()
+            .translator
+            .profile()
+            .enabled()
+            .features
+            .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics);
         for fragment in [None, Some("inputless_fragment")] {
             let functions = ("void_store_vertex", fragment);
             let refused = device.new_render_pipeline_state(
@@ -180,7 +189,12 @@ mod on_device {
                             DescriptorError::RasterizedVoidVertex,
                         ),
                     ..
-                }) => {}
+                }) if vertex_stores => {}
+                Err(Error::Translation {
+                    error: metal2vulkan::error::Error::Unsupported(u),
+                    ..
+                }) if !vertex_stores
+                    && u.feature == metal2vulkan::error::Feature::StageStoresAndAtomics => {}
                 Err(other) => panic!("{name}: {fragment:?}: another error: {other:?}"),
                 Ok(_) => panic!("{name}: {fragment:?}: made"),
             }
@@ -210,6 +224,34 @@ mod on_device {
             return;
         };
         each_device("opengl_mode_void", |name, _, device| {
+            let vertex_stores = device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics);
+            if !vertex_stores {
+                for fragment in [None, Some("inputless_fragment")] {
+                    let functions = ("void_store_vertex", fragment);
+                    match device.new_render_pipeline_state(
+                        &descriptor(&library, functions, true),
+                        crate::tests::no_constexpr_samplers,
+                    ) {
+                        Err(Error::Translation {
+                            error: metal2vulkan::error::Error::Unsupported(u),
+                            ..
+                        }) if u.feature == metal2vulkan::error::Feature::StageStoresAndAtomics => {}
+                        Err(other) => panic!(
+                            "{name}: {fragment:?}: expected StageStoresAndAtomics, got {other:?}"
+                        ),
+                        Ok(_) => panic!(
+                            "{name}: {fragment:?}: made without vertexPipelineStoresAndAtomics"
+                        ),
+                    }
+                }
+                return;
+            }
             let tint = tint(name, &device);
             let mut buffers = Buffers::new(&device);
             for fragment in [None, Some("inputless_fragment")] {

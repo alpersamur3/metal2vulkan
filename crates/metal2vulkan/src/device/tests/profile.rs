@@ -144,8 +144,9 @@ fn runtime_floor_derives_the_floor_profile() {
     let dev = device("runtime-floor");
     let f = dev.profile().fields();
     assert!(f.descriptors.uniform_buffer_standard_layout);
-    assert!(f.leaf.vertex_stores_and_atomics);
+    assert!(!f.leaf.vertex_stores_and_atomics);
     assert!(f.leaf.fragment_stores_and_atomics);
+    assert!(!f.images.robust_image_access2);
     // What the tables require of it is supported, and a usage they leave to a feature it does not
     // require is refused (a typed Format capability).
     assert!(!f.vertex_formats.formats.is_empty());

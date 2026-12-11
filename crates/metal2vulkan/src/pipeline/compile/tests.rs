@@ -3131,7 +3131,13 @@ fn a_pipeline_for_indirect_command_buffers_pulls_its_stage_in() {
         .function("icb_render_stride_template")
         .expect("vertex");
     for stem in ["moltenvk-m3", "runtime-floor"] {
+        use crate::device::requirements::VkFeature;
         let dev = device(stem);
+        let stores = dev
+            .profile()
+            .enabled()
+            .features
+            .contains(&VkFeature::VertexPipelineStoresAndAtomics);
         for (stride, pulled) in [
             (Some(8), VertexStride::Static(8)),
             (None, VertexStride::PerBind),
@@ -3150,9 +3156,20 @@ fn a_pipeline_for_indirect_command_buffers_pulls_its_stage_in() {
                 VertexAttributeDescriptor::new(metal::VertexFormat::UInt, 0, 1),
             );
             d.vertex_descriptor = Some(v);
-            let p = dev
-                .compile_render_pipeline(&d, &Budget::standard())
-                .unwrap_or_else(|e| panic!("{stem}, stride {stride:?}: {e}"));
+            let p = match dev.compile_render_pipeline(&d, &Budget::standard()) {
+                Ok(p) => p,
+                Err(Error::Unsupported(u)) if !stores => {
+                    // The vertex function stores into its `out`, so a device without
+                    // `vertexPipelineStoresAndAtomics` refuses it (optional on the floor).
+                    assert_eq!(
+                        u.feature,
+                        Feature::StageStoresAndAtomics,
+                        "{stem}, stride {stride:?}"
+                    );
+                    continue;
+                }
+                Err(error) => panic!("{stem}, stride {stride:?}: {error}"),
+            };
             let input = &p.vertex_input;
             assert!(input.bindings.is_empty(), "{stem}, stride {stride:?}");
             assert!(input.attributes.is_empty(), "{stem}, stride {stride:?}");

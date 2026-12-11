@@ -27,7 +27,8 @@ use std::collections::BTreeMap;
 
 use super::engine_word_phases::{bounds_word, identity_profiles, slot_word};
 use crate::budget::Budget;
-use crate::device::Device;
+use crate::device::{Device, DeviceProfile, VkFeature};
+use crate::error::{Error, Feature};
 use crate::library::Library;
 use crate::metal::PixelFormat;
 use crate::pipeline::descriptor::{
@@ -204,12 +205,52 @@ fn assert_spills(what: &str, p: &PushPlacement, start: u32, addresses: bool) {
     );
 }
 
+/// Synthetic variant of committed profile `stem` with `VertexPipelineStoresAndAtomics` added
+/// (and `PipelineRobustness` removed when `identity_domain` is set, matching `identity_profiles`),
+/// so 128-byte push-window spill tests still exercise `vmany` when the committed floor omits
+/// vertex stores.
+fn with_vertex_stores(stem: &str, identity_domain: bool) -> Device {
+    let mut desc = description(stem).unwrap_or_else(|e| panic!("{e}"));
+    if identity_domain {
+        desc.features.remove(&VkFeature::PipelineRobustness);
+    }
+    desc.features.insert(VkFeature::VertexPipelineStoresAndAtomics);
+    Device::from_queries(desc).unwrap_or_else(|e| panic!("{stem}: {e}"))
+}
+
+fn identity_profile_with_vertex_stores(stem: &str, p: DeviceProfile) -> DeviceProfile {
+    if p.enabled()
+        .features
+        .contains(&VkFeature::VertexPipelineStoresAndAtomics)
+    {
+        p
+    } else {
+        with_vertex_stores(stem, true).profile().clone()
+    }
+}
+
 #[test]
 fn a_vertex_function_past_its_share_spills_the_checks_fields_into_its_block() {
     for (stem, p) in identity_profiles() {
         let window = p.push_window();
         let Some(bc) = assemble(inputs(window)) else {
             return;
+        };
+        let p = if p
+            .enabled()
+            .features
+            .contains(&VkFeature::VertexPipelineStoresAndAtomics)
+        {
+            p
+        } else {
+            match compile_kept(&bc, "vmany", &p) {
+                Err(Error::Unsupported(u)) => {
+                    assert_eq!(u.feature, Feature::StageStoresAndAtomics, "{stem}");
+                }
+                Err(other) => panic!("{stem}: expected StageStoresAndAtomics, got {other:?}"),
+                Ok(_) => panic!("{stem}: compiled vmany without vertexPipelineStoresAndAtomics"),
+            }
+            identity_profile_with_vertex_stores(&stem, p)
         };
         let (a, plan, _) = compile_kept(&bc, "vmany", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
         assert_spills(&stem, &plan.push, 0, true);
@@ -357,6 +398,23 @@ fn a_render_pair_past_the_floor_spills_both_functions() {
         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
         let desc = description(&stem).unwrap_or_else(|e| panic!("{e}"));
         let device = Device::from_queries(desc).unwrap_or_else(|e| panic!("{e}"));
+        let device = if device
+            .profile()
+            .enabled()
+            .features
+            .contains(&VkFeature::VertexPipelineStoresAndAtomics)
+        {
+            device
+        } else {
+            match device.compile_render_pipeline(&d, &Budget::standard()) {
+                Err(Error::Unsupported(u)) => {
+                    assert_eq!(u.feature, Feature::StageStoresAndAtomics, "{stem}");
+                }
+                Err(other) => panic!("{stem}: expected StageStoresAndAtomics, got {other:?}"),
+                Ok(_) => panic!("{stem}: compiled pair without vertexPipelineStoresAndAtomics"),
+            }
+            with_vertex_stores(&stem, false)
+        };
         let p = (device.compile_render_pipeline(&d, &Budget::standard()))
             .unwrap_or_else(|e| panic!("{stem}: {e:?}"));
         let [vertex, fragment] = &p.interface.push[..] else {
@@ -396,6 +454,7 @@ fn draw(stem: &str, length: impl Fn(u32) -> usize) -> Vec<u32> {
         .into_iter()
         .find(|(name, _)| name == stem)
         .unwrap_or_else(|| panic!("{stem}"));
+    let p = identity_profile_with_vertex_stores(&stem, p);
     let n = inputs(p.push_window());
     let Some(bc) = assemble(n) else {
         return Vec::new();

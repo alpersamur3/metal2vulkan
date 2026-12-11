@@ -982,6 +982,23 @@ declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float
         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
         d.rasterization_enabled = false;
         each_device("over stored", |name, _, device| {
+            if !device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+            {
+                assert!(
+                    matches!(
+                        device.new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers),
+                        Err(Error::Translation { .. })
+                    ),
+                    "{name}: expected vertex-store refusal without vertexPipelineStoresAndAtomics"
+                );
+                return;
+            }
             let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
             let state = draw::state(name, &device, &d);
             let (cpu, buffer, texture) = copied(name, &device, TextureUsage::SHADER_READ);

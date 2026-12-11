@@ -1369,9 +1369,11 @@ impl RenderCommandEncoder {
         if !past || (self.pass.depth.is_none() && !compiled.reads_position_depth()) {
             return (None, false);
         }
-        // A mesh state's twin would fold the range in its mesh function, which nothing builds.
+        // A mesh state's twin would fold the range in its mesh function, which nothing builds;
+        // folding also emits clip distances, which requires `shaderClipDistance`.
         let mesh = compiled.mesh.is_some();
-        match self.raster.clamp || (selects && !self.depths.uniform) || mesh {
+        let has_clip_distance = self.core.shader_clip_distance;
+        match self.raster.clamp || (selects && !self.depths.uniform) || mesh || !has_clip_distance {
             true => (Some(DrawKind::Viewport), false),
             false => (None, true),
         }
@@ -2390,19 +2392,30 @@ impl RenderCommandEncoder {
         Ok(())
     }
 
-    /// `setViewports:count:`: 1 to 16 viewports, each as [`set_viewport`](Self::set_viewport)
-    /// takes it. A vertex function's `[[viewport_array_index]]` selects one per primitive (the
-    /// floor's `multiViewport` and `shaderOutputViewportIndex`), viewport 0 for an index at or past
-    /// the count, as Metal draws it; a draw of any other function takes viewport 0. Each viewport's
-    /// scissor is the rectangle of its index, the one rectangle where one is set, and none past the
-    /// rectangles set where several are, each cut to the pixels its viewport covers. Metal requires
-    /// one index at every vertex of a primitive; where a function writes several, the viewport is
-    /// the device's choice.
+    /// The most viewports or scissor rectangles this device accepts (`MAX_VIEWPORTS` where
+    /// `multiViewport` is enabled, else 1).
+    fn max_viewports(&self) -> usize {
+        if self.core.multi_viewport {
+            MAX_VIEWPORTS
+        } else {
+            1
+        }
+    }
+
+    /// `setViewports:count:`: 1 to 16 viewports (1 on a device without `multiViewport`), each as
+    /// [`set_viewport`](Self::set_viewport) takes it. A vertex function's `[[viewport_array_index]]`
+    /// selects one per primitive (where `multiViewport` and `shaderOutputViewportIndex` are
+    /// enabled), viewport 0 for an index at or past the count, as Metal draws it; a draw of any
+    /// other function takes viewport 0. Each viewport's scissor is the rectangle of its index, the
+    /// one rectangle where one is set, and none past the rectangles set where several are, each cut
+    /// to the pixels its viewport covers. Metal requires one index at every vertex of a primitive;
+    /// where a function writes several, the viewport is the device's choice.
     ///
     /// Err: as [`set_viewport`](Self::set_viewport) for any of them, the encoder's viewports
-    /// unchanged; [`Gap::Draw`] of [`DrawKind::Viewports`] for none or more than 16.
+    /// unchanged; [`Gap::Draw`] of [`DrawKind::Viewports`] for none, more than 16, or more than 1
+    /// on a device without `multiViewport`.
     pub fn set_viewports(&mut self, viewports: &[Viewport]) -> Result<(), Error> {
-        if viewports.is_empty() || viewports.len() > MAX_VIEWPORTS {
+        if viewports.is_empty() || viewports.len() > self.max_viewports() {
             return Err(Error::Unsupported(Gap::Draw {
                 kind: DrawKind::Viewports,
             }));
@@ -2416,13 +2429,14 @@ impl RenderCommandEncoder {
         Ok(())
     }
 
-    /// `setScissorRects:count:`: 1 to 16 rectangles, each cut as
-    /// [`set_scissor_rect`](Self::set_scissor_rect) cuts it, the scissors of the viewports of
-    /// their indices ([`set_viewports`](Self::set_viewports)).
+    /// `setScissorRects:count:`: 1 to 16 rectangles (1 on a device without `multiViewport`), each
+    /// cut as [`set_scissor_rect`](Self::set_scissor_rect) cuts it, the scissors of the viewports
+    /// of their indices ([`set_viewports`](Self::set_viewports)).
     ///
-    /// Err: [`Gap::Draw`] of [`DrawKind::Viewports`] for none or more than 16.
+    /// Err: [`Gap::Draw`] of [`DrawKind::Viewports`] for none, more than 16, or more than 1 on a
+    /// device without `multiViewport`.
     pub fn set_scissor_rects(&mut self, rects: &[ScissorRect]) -> Result<(), Error> {
-        if rects.is_empty() || rects.len() > MAX_VIEWPORTS {
+        if rects.is_empty() || rects.len() > self.max_viewports() {
             return Err(Error::Unsupported(Gap::Draw {
                 kind: DrawKind::Viewports,
             }));

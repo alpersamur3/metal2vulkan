@@ -77,9 +77,6 @@ mod on_device {
                 "17 viewports",
             );
             refused(encoder.set_scissor_rects(&[]), "no scissor rectangle");
-            draw(encoder.set_render_pipeline_state(&state));
-            draw(encoder.set_vertex_bytes(&floats(&[0.5, 0.0]), 0));
-            draw(encoder.set_viewports(&[columns(0, half), columns(half, half)]));
             let whole = ScissorRect {
                 x: 0,
                 y: 0,
@@ -90,6 +87,22 @@ mod on_device {
                 height: u64::from(half),
                 ..whole
             };
+            if !device.core().multi_viewport {
+                refused(
+                    encoder.set_viewports(&[columns(0, half), columns(half, half)]),
+                    "2 viewports without multiViewport",
+                );
+                refused(
+                    encoder.set_scissor_rects(&[whole, top]),
+                    "2 scissor rectangles without multiViewport",
+                );
+                encoder.end_encoding();
+                println!("{name}: >1 viewport/scissor refused without multiViewport");
+                return;
+            }
+            draw(encoder.set_render_pipeline_state(&state));
+            draw(encoder.set_vertex_bytes(&floats(&[0.5, 0.0]), 0));
+            draw(encoder.set_viewports(&[columns(0, half), columns(half, half)]));
             draw(encoder.set_scissor_rects(&[whole, top]));
             draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3, 0));
             encoder.end_encoding();
@@ -167,6 +180,20 @@ mod on_device {
             };
             draw(encoder.set_render_pipeline_state(&state));
             draw(encoder.set_vertex_bytes(&floats(&[0.5, 0.0]), 0));
+            if !device.core().multi_viewport {
+                if !device.core().shader_clip_distance {
+                    draw(encoder.set_viewport(past(columns(0, SIDE))));
+                    match encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0) {
+                        Err(Error::Unsupported(Gap::Draw {
+                            kind: DrawKind::Viewport,
+                        })) => {}
+                        other => panic!("{name}: past-[0,1] viewport without shaderClipDistance: {other:?}"),
+                    }
+                    assert_eq!(counters.metrics().depth_range_twins - before.depth_range_twins, 0);
+                }
+                encoder.end_encoding();
+                return;
+            }
             draw(encoder.set_viewports(&[columns(0, half), past(columns(half, half))]));
             match encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3, 0) {
                 Err(Error::Unsupported(Gap::Draw {
@@ -177,6 +204,16 @@ mod on_device {
                 }
             }
             draw(encoder.set_viewports(&[past(columns(0, half)), past(columns(half, half))]));
+            if !device.core().shader_clip_distance {
+                match encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3, 0) {
+                    Err(Error::Unsupported(Gap::Draw {
+                        kind: DrawKind::Viewport,
+                    })) => {}
+                    other => panic!("{name}: depth-range fold without shaderClipDistance: {other:?}"),
+                }
+                encoder.end_encoding();
+                return;
+            }
             draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3, 0));
             encoder.end_encoding();
             run(name, &command_buffer);

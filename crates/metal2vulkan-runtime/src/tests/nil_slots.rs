@@ -23,7 +23,9 @@
 #[cfg(any(m2v_gpu, m2v_cpu_icd))]
 mod on_device {
     use crate::tests::command::on_device::{each_device, within};
-    use crate::tests::draw::on_device::{floats, library, pass, run, state, target, Buffers};
+    use crate::tests::draw::on_device::{
+        floats, library, pass, run, state, storing_state, target, Buffers,
+    };
     use crate::{
         Buffer, ColorAttachmentDescriptor, Device, FunctionDescriptor, HostBytes, IndexClass,
         Library, PixelFormat, PrimitiveType, Region, RenderPipelineDescriptor, SamplerDescriptor,
@@ -227,7 +229,9 @@ mod on_device {
                 PixelFormat::RGBA8Unorm,
                 TextureUsage::RENDER_TARGET,
             );
-            let plain_state = state(name, &device, &plain);
+            let Some(plain_state) = storing_state(name, &device, &plain) else {
+                return;
+            };
             let patch_state = state(name, &device, &patch);
             // A draw reads the gone texture while it lives, then it goes and its index is free.
             let out = buffers.of(&device, &[0; 8 * RECORD]);

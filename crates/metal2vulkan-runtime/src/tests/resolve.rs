@@ -1254,6 +1254,26 @@ mod on_device {
         storing.raster_sample_count = 4;
         storing.rasterization_enabled = false;
         each_device("memoryless", |name, _, device| {
+            if !device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+            {
+                assert!(
+                    matches!(
+                        device.new_render_pipeline_state(
+                            &storing,
+                            crate::tests::no_constexpr_samplers
+                        ),
+                        Err(Error::Translation { .. })
+                    ),
+                    "{name}: expected vertex-store refusal without vertexPipelineStoresAndAtomics"
+                );
+                return;
+            }
             let plain = state(name, &device, &plain);
             let storing = state(name, &device, &storing);
             let mut td = TextureDescriptor::new(

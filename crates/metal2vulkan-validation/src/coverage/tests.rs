@@ -418,10 +418,12 @@ fn an_image_encoding_names_what_its_device_is_left() {
     let ll = scratch.path().join("image.ll");
     std::fs::write(&ll, switched_read_kernel(false)).unwrap();
     let bitcode = llvm_assemble(&ll).unwrap_or_else(|error| panic!("{error:?}"));
-    // `robustImageAccess` alone: `runtime-floor` without `robustImageAccess2` (below the
-    // runtime's floor), and its robustness-off leg.
-    let mut alone = crate::engine::load_description("runtime-floor").unwrap();
-    assert!(alone.features.remove(&VkFeature::RobustImageAccess2));
+    // `robustImageAccess` alone is the runtime floor itself (without optional
+    // `robustImageAccess2`); adding `robustImageAccess2` gives fully robust image access, and
+    // stripping image robustness gives shader-checked access.
+    let floor_desc = crate::engine::load_description("runtime-floor").unwrap();
+    let mut with_r2 = floor_desc.clone();
+    assert!(with_r2.features.insert(VkFeature::RobustImageAccess2));
     let derive = |description: DeviceDescription| {
         metal2vulkan::device::Device::from_queries(description)
             .unwrap()
@@ -433,18 +435,18 @@ fn an_image_encoding_names_what_its_device_is_left() {
         .find(|entry| entry.tier.stem == "runtime-floor" && entry.tier.leg == Leg::Stated)
         .unwrap()
         .profile;
-    let alone_off = derive(robustness_off(&alone).unwrap());
-    let alone = derive(alone);
+    let with_r2 = derive(with_r2);
+    let alone_off = derive(robustness_off(&floor_desc).unwrap());
     for (label, profile, images, read) in [
         (
-            "runtime-floor",
-            floor,
+            "runtime-floor with robustImageAccess2",
+            &with_r2,
             ImageEncoding::Robust,
             "texture.read.switch",
         ),
         (
-            "robustImageAccess alone",
-            &alone,
+            "runtime-floor (robustImageAccess alone)",
+            floor,
             ImageEncoding::RobustWrites,
             "texture.read_clamped.switch",
         ),
@@ -674,11 +676,19 @@ fn the_out_of_bounds_fixtures_contain_each_target_as_declared() {
             ],
         ),
     ];
-    // The mechanism label of each fixture's targets per leg.
-    let expected = |fixture: &str, leg: Leg| -> &str {
+    // The mechanism label of each fixture's targets per profile and leg.
+    let expected = |fixture: &str, profile: &metal2vulkan::device::DeviceProfile, leg: Leg| -> &str {
         match fixture {
             "ob1_threadgroup" => "arena:unchecked",
             "ob1_texture" if leg == Leg::RobustnessOff => "image:shader",
+            "ob1_texture"
+                if !profile
+                    .enabled()
+                    .features
+                    .contains(&VkFeature::RobustImageAccess2) =>
+            {
+                "image:shader-reads"
+            }
             "ob1_texture" => "image:robust2",
             "ob1_texel_buffer" => "texel-buffer:shader",
             _ => "device-address:shader",
@@ -705,7 +715,7 @@ fn the_out_of_bounds_fixtures_contain_each_target_as_declared() {
             assert!(!entry.profile.binds_kernel_buffers(), "{label}");
             let compiled = compile_module(&bitcode, fixture, &inputs, &entry.profile)
                 .unwrap_or_else(|error| panic!("{fixture} on {label}: {error:?}"));
-            let want = expected(fixture, entry.tier.leg);
+            let want = expected(fixture, &entry.profile, entry.tier.leg);
             assert_eq!(compiled.out_of_bounds.len(), targets.len());
             for (contained, declared) in compiled.out_of_bounds.iter().zip(&targets) {
                 let got = (contained.form, contained.mechanism.label());

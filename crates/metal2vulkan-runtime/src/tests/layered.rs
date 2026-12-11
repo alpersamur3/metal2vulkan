@@ -270,6 +270,10 @@ mod on_device {
         ok(encoder.set_render_pipeline_state(state));
         ok(encoder.set_vertex_buffer(Some(&positions), 0, 0));
         ok(encoder.set_vertex_buffer(Some(&indices), 0, 1));
+        if !device.core().multi_viewport {
+            encoder.end_encoding();
+            return 0;
+        }
         ok(encoder.set_viewports(&[columns(0, half), columns(half, half)]));
         let vertices = 3 * PER_PRIMITIVE.len() as u32;
         ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, vertices, 1, 0));

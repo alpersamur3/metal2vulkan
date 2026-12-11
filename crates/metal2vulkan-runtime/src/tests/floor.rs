@@ -8,11 +8,12 @@ use crate::floor::{
     choose, decide, flag_names, limits, vulkan_name, BelowFloor, Features, IndirectCommandLimits,
     MemoryTypes, Missing, Queried, ALPHA_TO_ONE, ATTACHMENT_READS, ATTACHMENT_READ_EXTENSIONS,
     BARYCENTRICS, BARYCENTRIC_EXTENSIONS, BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS,
-    CALIBRATION_EXTENSIONS, DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES,
-    INDIRECT_COMMANDS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS,
-    OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS,
-    PIXEL_INTERLOCK, PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED,
-    RING_MEMORY, SHARED_MEMORY, STEP_RATES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION,
+    CALIBRATION_EXTENSIONS, CLIP_DISTANCES, DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE,
+    FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS,
+    MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS, MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS,
+    OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY,
+    PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY, SHARED_MEMORY,
+    STEP_RATES, TESS_POINT_SIZES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION, VERTEX_STORES,
 };
 use ash::vk;
 use std::collections::BTreeSet;
@@ -88,11 +89,8 @@ pub(super) fn at_the_floor() -> Queried {
     features.core.depth_bias_clamp = vk::TRUE;
     features.core.draw_indirect_first_instance = vk::TRUE;
     features.core.depth_clamp = vk::TRUE;
-    features.core.shader_clip_distance = vk::TRUE;
-    features.core.shader_tessellation_and_geometry_point_size = vk::TRUE;
     features.core.large_points = vk::TRUE;
     features.vulkan12.shader_output_layer = vk::TRUE;
-    features.core.multi_viewport = vk::TRUE;
     features.vulkan12.shader_output_viewport_index = vk::TRUE;
     features.core.shader_int16 = vk::TRUE;
     features.vulkan12.shader_int8 = vk::TRUE;
@@ -105,13 +103,11 @@ pub(super) fn at_the_floor() -> Queried {
     features.vulkan13.subgroup_size_control = vk::TRUE;
     features.vulkan13.compute_full_subgroups = vk::TRUE;
     features.vulkan13.robust_image_access = vk::TRUE;
-    features.robustness2.robust_image_access2 = vk::TRUE;
     features.core.independent_blend = vk::TRUE;
     features.core.fragment_stores_and_atomics = vk::TRUE;
     features.core.tessellation_shader = vk::TRUE;
     features.core.dual_src_blend = vk::TRUE;
     features.core.sample_rate_shading = vk::TRUE;
-    features.core.vertex_pipeline_stores_and_atomics = vk::TRUE;
     features.core.occlusion_query_precise = vk::TRUE;
     features.vulkan11.multiview = vk::TRUE;
     features.vulkan11.shader_draw_parameters = vk::TRUE;
@@ -366,7 +362,7 @@ fn the_translator_sees_only_what_device_creation_enables() {
     let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
     assert_eq!(
         capabilities.features.robustness2.robust_image_access2,
-        vk::TRUE
+        vk::FALSE
     );
     assert_eq!(
         capabilities.features.robustness2.robust_buffer_access2,
@@ -374,14 +370,14 @@ fn the_translator_sees_only_what_device_creation_enables() {
     );
     let enables = shader_enables(&capabilities);
     assert!(enables.features.contains(&VkFeature::RobustImageAccess));
-    assert!(enables.features.contains(&VkFeature::RobustImageAccess2));
+    assert!(!enables.features.contains(&VkFeature::RobustImageAccess2));
     assert!(enables.features.contains(&VkFeature::IndependentBlend));
     assert!(enables
         .features
         .contains(&VkFeature::FragmentStoresAndAtomics));
     assert!(enables.features.contains(&VkFeature::TessellationShader));
     assert!(enables.features.contains(&VkFeature::DualSrcBlend));
-    assert!(enables
+    assert!(!enables
         .features
         .contains(&VkFeature::VertexPipelineStoresAndAtomics));
     assert!(enables.features.contains(&VkFeature::Multiview));
@@ -423,6 +419,7 @@ fn a_device_at_the_floor_is_above_it() {
     assert!(!capabilities.maximal_reconvergence);
     assert!(!capabilities.subgroup_uniform_control_flow);
     assert!(!capabilities.texel_offset_operand);
+    assert!(!capabilities.robust_image_access2);
     assert_eq!(capabilities.extensions, DEVICE_EXTENSIONS);
     assert_eq!(capabilities.queue_family, 0);
     assert_eq!(
@@ -445,6 +442,10 @@ fn a_device_at_the_floor_is_above_it() {
         .chain(MIN_LOD_CLAMPS)
         .chain(FILL_MODES)
         .chain(ALPHA_TO_ONE)
+        .chain(CLIP_DISTANCES)
+        .chain(TESS_POINT_SIZES)
+        .chain(MULTI_VIEWPORTS)
+        .chain(VERTEX_STORES)
         .chain(QUAD_CONTROL)
         .chain(PIXEL_INTERLOCK)
         .chain(BARYCENTRICS)
@@ -460,7 +461,6 @@ fn a_device_at_the_floor_is_above_it() {
     assert_eq!(enabled.core.fragment_stores_and_atomics, vk::TRUE);
     assert_eq!(enabled.core.tessellation_shader, vk::TRUE);
     assert_eq!(enabled.core.dual_src_blend, vk::TRUE);
-    assert_eq!(enabled.core.vertex_pipeline_stores_and_atomics, vk::TRUE);
     assert_eq!(enabled.core.occlusion_query_precise, vk::TRUE);
     assert_eq!(enabled.vulkan11.multiview, vk::TRUE);
     assert_eq!(enabled.vulkan11.shader_draw_parameters, vk::TRUE);
@@ -484,7 +484,7 @@ fn each_missing_feature_is_named() {
     const CORE: &str = "VkPhysicalDeviceFeatures";
     const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
     type Clear = fn(&mut Features);
-    let cases: [(Clear, Missing); 67] = [
+    let cases: [(Clear, Missing); 62] = [
         (
             |f| f.vulkan12.buffer_device_address = vk::FALSE,
             feature(V12, "bufferDeviceAddress"),
@@ -654,10 +654,6 @@ fn each_missing_feature_is_named() {
             feature(CORE, "sampleRateShading"),
         ),
         (
-            |f| f.core.vertex_pipeline_stores_and_atomics = vk::FALSE,
-            feature(CORE, "vertexPipelineStoresAndAtomics"),
-        ),
-        (
             |f| f.core.occlusion_query_precise = vk::FALSE,
             feature(CORE, "occlusionQueryPrecise"),
         ),
@@ -706,10 +702,6 @@ fn each_missing_feature_is_named() {
             feature(ROBUSTNESS2, "nullDescriptor"),
         ),
         (
-            |f| f.robustness2.robust_image_access2 = vk::FALSE,
-            feature(ROBUSTNESS2, "robustImageAccess2"),
-        ),
-        (
             |f| f.core.sampler_anisotropy = vk::FALSE,
             feature(CORE, "samplerAnisotropy"),
         ),
@@ -747,20 +739,8 @@ fn each_missing_feature_is_named() {
             feature(CORE, "depthClamp"),
         ),
         (
-            |f| f.core.shader_clip_distance = vk::FALSE,
-            feature(CORE, "shaderClipDistance"),
-        ),
-        (
-            |f| f.core.shader_tessellation_and_geometry_point_size = vk::FALSE,
-            feature(CORE, "shaderTessellationAndGeometryPointSize"),
-        ),
-        (
             |f| f.vulkan12.shader_output_layer = vk::FALSE,
             feature(V12, "shaderOutputLayer"),
-        ),
-        (
-            |f| f.core.multi_viewport = vk::FALSE,
-            feature(CORE, "multiViewport"),
         ),
         (
             |f| f.vulkan12.shader_output_viewport_index = vk::FALSE,
@@ -2021,7 +2001,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
 #[test]
 fn the_optional_features_decide_the_capabilities() {
     type Set = fn(&mut Features);
-    let cases: [(Set, &str); 8] = [
+    let cases: [(Set, &str); 9] = [
         (|f| f.vulkan12.shader_float16 = vk::TRUE, "float16"),
         (
             |f| f.core.shader_storage_image_read_without_format = vk::TRUE,
@@ -2051,6 +2031,10 @@ fn the_optional_features_decide_the_capabilities() {
             |f| f.maintenance8.maintenance8 = vk::TRUE,
             "texel_offset_operand",
         ),
+        (
+            |f| f.robustness2.robust_image_access2 = vk::TRUE,
+            "robust_image_access2",
+        ),
     ];
     assert_eq!(
         cases.len(),
@@ -2076,6 +2060,7 @@ fn the_optional_features_decide_the_capabilities() {
                 capabilities.subgroup_uniform_control_flow,
             ),
             ("texel_offset_operand", capabilities.texel_offset_operand),
+            ("robust_image_access2", capabilities.robust_image_access2),
         ];
         for (name, value) in answers {
             assert_eq!(
@@ -2212,6 +2197,22 @@ fn the_readme_states_the_floor() {
         (
             ["Alpha-to-one feature", "Structure", "Used for"],
             ALPHA_TO_ONE,
+        ),
+        (
+            ["Clip-distance feature", "Structure", "Used for"],
+            CLIP_DISTANCES,
+        ),
+        (
+            ["Tessellation-point-size feature", "Structure", "Used for"],
+            TESS_POINT_SIZES,
+        ),
+        (
+            ["Multi-viewport feature", "Structure", "Used for"],
+            MULTI_VIEWPORTS,
+        ),
+        (
+            ["Vertex-store feature", "Structure", "Used for"],
+            VERTEX_STORES,
         ),
         (
             ["Quad-control feature", "Structure", "Used for"],
@@ -2674,4 +2675,85 @@ fn a_device_that_does_not_calibrate_the_host_clock_is_above_the_floor_without_th
     device.time_domains.clear();
     assert!(!calibrated(&device));
     assert!(TIME_DOMAINS[1] == crate::HOST_DOMAIN);
+}
+
+/// Each of the optional stage and viewport features (`CLIP_DISTANCES`, `TESS_POINT_SIZES`,
+/// `MULTI_VIEWPORTS`, `VERTEX_STORES`) is omitted at the floor and enabled (and forwarded to the
+/// translator) when the device reports it.
+#[test]
+fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
+    use crate::floor::shader_enables;
+    use metal2vulkan::device::VkFeature;
+
+    type Set = fn(&mut Features);
+    let cases: [(Set, &[crate::floor::Feature], VkFeature); 4] = [
+        (
+            |f| f.core.shader_clip_distance = vk::TRUE,
+            CLIP_DISTANCES,
+            VkFeature::ShaderClipDistance,
+        ),
+        (
+            |f| f.core.shader_tessellation_and_geometry_point_size = vk::TRUE,
+            TESS_POINT_SIZES,
+            VkFeature::ShaderTessellationAndGeometryPointSize,
+        ),
+        (
+            |f| f.core.multi_viewport = vk::TRUE,
+            MULTI_VIEWPORTS,
+            VkFeature::MultiViewport,
+        ),
+        (
+            |f| f.core.vertex_pipeline_stores_and_atomics = vk::TRUE,
+            VERTEX_STORES,
+            VkFeature::VertexPipelineStoresAndAtomics,
+        ),
+    ];
+    for (set, table, vk_feature) in cases {
+        let bare = decide(&at_the_floor()).unwrap_or_else(|below| panic!("{below}"));
+        assert!(!holds(&bare.features, &table[0]));
+        assert!(!shader_enables(&bare).features.contains(&vk_feature));
+
+        let mut device = at_the_floor();
+        set(&mut device.features);
+        let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+        assert!(holds(&capabilities.features, &table[0]));
+        assert!(shader_enables(&capabilities).features.contains(&vk_feature));
+    }
+}
+
+/// A Mali-G715-shaped device (lacking `robustImageAccess2`, `shaderClipDistance`,
+/// `shaderTessellationAndGeometryPointSize`, `multiViewport`, and `vertexPipelineStoresAndAtomics`,
+/// while reporting `nullDescriptor` and `VK_EXT_rasterization_order_attachment_access`) is above
+/// the floor with in-place rasterization-order reads enabled and hardware `robustImageAccess2` off.
+#[test]
+fn a_mali_g715_shaped_device_is_above_the_floor() {
+    let mut device = at_the_floor();
+    device
+        .extensions
+        .push(ash::ext::rasterization_order_attachment_access::NAME.to_owned());
+    device
+        .features
+        .raster_order
+        .rasterization_order_color_attachment_access = vk::TRUE;
+    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    assert!(!capabilities.robust_image_access2);
+    assert!(!capabilities.feedback_loop);
+    assert!(capabilities.raster_order);
+    assert_eq!(capabilities.features.core.shader_clip_distance, vk::FALSE);
+    assert_eq!(
+        capabilities
+            .features
+            .core
+            .shader_tessellation_and_geometry_point_size,
+        vk::FALSE
+    );
+    assert_eq!(capabilities.features.core.multi_viewport, vk::FALSE);
+    assert_eq!(
+        capabilities.features.core.vertex_pipeline_stores_and_atomics,
+        vk::FALSE
+    );
+    assert_eq!(
+        capabilities.features.robustness2.null_descriptor,
+        vk::TRUE
+    );
 }

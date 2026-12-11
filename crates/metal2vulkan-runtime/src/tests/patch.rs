@@ -600,6 +600,23 @@ BUFFER_META"#;
         const ONE: u16 = 0x3c00;
         let (count, instances, base) = (2u32, 2u32, 3u32);
         each_device("draw_patches_base_instance", |name, _, device| {
+            if !device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+            {
+                assert!(
+                    matches!(
+                        device.new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers),
+                        Err(Error::Translation { .. })
+                    ),
+                    "{name}: expected vertex-store refusal without vertexPipelineStoresAndAtomics"
+                );
+                return;
+            }
             let state = state(name, &device, &d);
             let mut buffers = Buffers::new(&device);
             let factors = buffers.of(

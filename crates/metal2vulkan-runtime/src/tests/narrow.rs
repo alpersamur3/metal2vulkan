@@ -331,6 +331,24 @@ entry:
             .flat_map(|v| (0..3).flat_map(move |k| attribute(v, k).to_le_bytes()))
             .collect();
         each_device("narrow_attributes", |name, _, device| {
+            if !device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+            {
+                match (device.core().translator).compile_render_pipeline(&d, &Budget::standard()) {
+                    Err(metal2vulkan::error::Error::Unsupported(u))
+                        if u.feature == metal2vulkan::error::Feature::StageStoresAndAtomics => {}
+                    Err(other) => {
+                        panic!("{name}: expected StageStoresAndAtomics, got {other:?}")
+                    }
+                    Ok(_) => panic!("{name}: compiled without vertexPipelineStoresAndAtomics"),
+                }
+                return;
+            }
             let pipeline = (device.core().translator)
                 .compile_render_pipeline(&d, &Budget::standard())
                 .unwrap_or_else(|error| panic!("{name}: {error}"));

@@ -438,6 +438,23 @@ mod on_device {
         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
         d.rasterization_enabled = false;
         each_device("visibility_barrier", |name, _, device| {
+            if !device
+                .core()
+                .translator
+                .profile()
+                .enabled()
+                .features
+                .contains(&metal2vulkan::device::VkFeature::VertexPipelineStoresAndAtomics)
+            {
+                assert!(
+                    matches!(
+                        device.new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers),
+                        Err(Error::Translation { .. })
+                    ),
+                    "{name}: expected vertex-store refusal without vertexPipelineStoresAndAtomics"
+                );
+                return;
+            }
             let state = state(name, &device, &d);
             let mut buffers = Buffers::new(&device);
             let out = buffers.of(&device, &[0u8; 32 * 16]);

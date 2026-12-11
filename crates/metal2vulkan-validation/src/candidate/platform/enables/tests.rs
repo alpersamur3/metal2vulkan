@@ -476,9 +476,10 @@ fn the_context_enables_the_robustness_the_description_states_or_names_it_unmet()
     let moltenvk = enabled_on("moltenvk-m3", None);
     assert_eq!(robustness(&moltenvk), images.into());
     // The runtime floor read at API 1.2: `robustImageAccess` is core from 1.3 and the floor lists
-    // no `VK_EXT_image_robustness`, so only `robustImageAccess2` serves images.
+    // neither `VK_EXT_image_robustness` nor optional `robustImageAccess2`, so neither serves
+    // images at API 1.2.
     let floor = enabled_on("runtime-floor", None);
-    assert_eq!(robustness(&floor), [F::RobustImageAccess2].into());
+    assert_eq!(robustness(&floor), BTreeSet::new());
 
     let unmet = enabled_on("lavapipe", Some(F::RobustImageAccess));
     assert_eq!(unmet.unmet_robustness, [F::RobustImageAccess].into());

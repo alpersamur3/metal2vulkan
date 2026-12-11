@@ -720,7 +720,9 @@ pub struct LoweringInputs {
     /// stored and tested is that clamped to `[0, 1]`, as Metal's (an Apple M3 Max). It states
     /// `RuntimeFact::DepthRangeFold`. The two clip distances count against `maxClipDistances`
     /// and `maxCombinedClipAndCullDistances` with the function's own (`Unsupported` with
-    /// `Feature::ClipDistance` past them). It reads one range: a consumer runs a function that
+    /// `Feature::ClipDistance` past them), and need the device's `shaderClipDistance` as the
+    /// function's own do (`Unsupported` with `Feature::ClipDistance` without it). It reads one
+    /// range: a consumer runs a function that
     /// writes `[[viewport_array_index]]` under it only where every viewport set has that range.
     /// A function that stores no position compiles as without it; so does any other stage.
     #[cfg_attr(feature = "serde", serde(default))]

@@ -265,6 +265,8 @@ fn emulating(stem: &str) -> DeviceProfile {
 fn narrow_graphics() -> DeviceProfile {
     use crate::vk::{ShaderStageFlags as S, SubgroupFeatureFlags as O};
     let mut desc = crate::pipeline::testing::description("runtime-floor").expect("description");
+    desc.features
+        .insert(crate::device::VkFeature::VertexPipelineStoresAndAtomics);
     desc.subgroup.size = 4;
     desc.subgroup.supported_stages = S::VERTEX | S::FRAGMENT | S::COMPUTE;
     desc.subgroup.supported_operations =

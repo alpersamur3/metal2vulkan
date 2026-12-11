@@ -41,7 +41,7 @@
 #[cfg(any(m2v_gpu, m2v_cpu_icd))]
 mod on_device {
     use crate::tests::command::on_device::{each_device, finished};
-    use crate::tests::draw::on_device::Buffers;
+    use crate::tests::draw::on_device::{storing, vertex_stores, Buffers};
     use crate::texture::TextureObject;
     use crate::{
         Buffer, ColorAttachmentDescriptor, ComputePipelineDescriptor, ComputePipelineState, Device,
@@ -382,6 +382,16 @@ mod on_device {
         library: &Library,
         (vertex, fragment): (&str, Option<&str>),
     ) -> RenderPipelineState {
+        render_state_result(device, library, (vertex, fragment))
+            .unwrap_or_else(|error| panic!("{name}: {vertex} + {fragment:?}: {error}"))
+    }
+
+    /// [`render_state`]'s make, its refusal returned.
+    fn render_state_result(
+        device: &Device,
+        library: &Library,
+        (vertex, fragment): (&str, Option<&str>),
+    ) -> Result<RenderPipelineState, Error> {
         let function = |entry| {
             StageSource::Function(FunctionDescriptor::new(
                 library.function(entry).expect("the function"),
@@ -391,8 +401,7 @@ mod on_device {
         d.fragment = fragment.map(function);
         d.rasterization_enabled = fragment.is_some();
         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
-        (device.new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers))
-            .unwrap_or_else(|error| panic!("{name}: {vertex} + {fragment:?}: {error}"))
+        device.new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers)
     }
 
     /// One draw of `state` into a [`WIDTH`] by 1 `RGBA8Unorm` attachment, with `texture` at slot
@@ -470,7 +479,17 @@ mod on_device {
             for functions in DRAWN {
                 let (vertex, fragment) = functions;
                 let writer = fragment.unwrap_or(vertex);
-                let state = render_state(name, &device, &library, functions);
+                let state = match render_state_result(&device, &library, functions) {
+                    Ok(state) => state,
+                    Err(Error::Translation {
+                        error: metal2vulkan::error::Error::Unsupported(u),
+                        ..
+                    }) if fragment.is_none() && !vertex_stores(&device) && storing(&u) => {
+                        println!("{name}: no vertexPipelineStoresAndAtomics; {writer} is refused");
+                        continue;
+                    }
+                    Err(error) => panic!("{name}: {writer}: {error}"),
+                };
                 let (bytes, taken) = written(writer);
                 let values = buffers.of(&device, &bytes);
                 let made = at_encode();

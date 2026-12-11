@@ -604,16 +604,17 @@ fn every_device_of_the_cfgs_kind_gives_the_translator_only_what_it_enables() {
         let enabled = &profile.enabled().features;
         for on in [
             VkFeature::RobustImageAccess,
-            VkFeature::RobustImageAccess2,
             VkFeature::NullDescriptor,
         ] {
             assert!(enabled.contains(&on), "{name}: {on:?}");
         }
-        // An image read out of range is the device's; a texel buffer's is still the shader's.
-        assert!(profile.device_reads_texels(false), "{name}: image reads");
+        // An image read out of range is the device's where `robustImageAccess2` is enabled, else
+        // the shader checks it; a texel buffer's is always the shader's.
+        let robust2 = enabled.contains(&VkFeature::RobustImageAccess2);
+        assert_eq!(profile.device_reads_texels(false), robust2, "{name}: image reads");
         assert!(!profile.device_reads_texels(true), "{name}: texel buffers");
         println!(
-            "profile: {name}: robustImageAccess, robustImageAccess2 and nullDescriptor enabled"
+            "profile: {name}: robustImageAccess and nullDescriptor enabled; robustImageAccess2={robust2}"
         );
     }
 }

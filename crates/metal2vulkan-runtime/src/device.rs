@@ -287,6 +287,12 @@ pub(crate) struct Core {
     /// rasterization-order flag on its subpass, and its pipelines the matching colour-blend flag,
     /// so a draw's reads answer its own earlier fragments as Metal's do.
     pub(crate) raster_order: bool,
+    /// `core.shader_clip_distance` enabled on this device: required for the render encoder's
+    /// depth-range folding twin (`render_encoder.rs`).
+    pub(crate) shader_clip_distance: bool,
+    /// `core.multi_viewport` enabled on this device: allows up to 16 viewports and scissor
+    /// rectangles instead of 1.
+    pub(crate) multi_viewport: bool,
     /// Without the loop, every pass renders through a render pass object (`crate::render_pass`):
     /// the render pass objects the device keeps.
     pub(crate) render_passes: crate::render_pass::RenderPasses,
@@ -1005,6 +1011,8 @@ impl Device {
             calibrated,
             feedback_loop: capabilities.feedback_loop,
             raster_order: capabilities.raster_order,
+            shader_clip_distance: capabilities.features.core.shader_clip_distance == vk::TRUE,
+            multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
             render_passes,
             fault,
             mesh,

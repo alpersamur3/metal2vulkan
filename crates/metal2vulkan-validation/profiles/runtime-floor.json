@@ -27,7 +27,6 @@
       "VkPhysicalDeviceVulkan13Features.privateData"
     ],
     "feature_limits": [
-      "VkPhysicalDeviceProperties.maxClipDistances: 0 -> 8 (shaderClipDistance)",
       "VkPhysicalDeviceProperties.maxDrawIndexedIndexValue: 16777215 -> 4294967295 (fullDrawIndexUint32)",
       "VkPhysicalDeviceProperties.maxFragmentDualSrcAttachments: 0 -> 1 (dualSrcBlend)",
       "VkPhysicalDeviceProperties.maxInterpolationOffset: 0.0 -> 0.4375 (sampleRateShading)",
@@ -916,7 +915,7 @@
               "VK_SAMPLE_COUNT_1_BIT"
             ],
             "maxSampleMaskWords": 1,
-            "maxClipDistances": 8,
+            "maxClipDistances": 0,
             "maxCullDistances": 0,
             "maxCombinedClipAndCullDistances": 0,
             "discreteQueuePriorities": 2,
@@ -1141,14 +1140,10 @@
           "depthBiasClamp": true,
           "drawIndirectFirstInstance": true,
           "depthClamp": true,
-          "shaderClipDistance": true,
           "tessellationShader": true,
-          "shaderTessellationAndGeometryPointSize": true,
           "largePoints": true,
           "dualSrcBlend": true,
           "sampleRateShading": true,
-          "vertexPipelineStoresAndAtomics": true,
-          "multiViewport": true,
           "occlusionQueryPrecise": true
         },
         "VkPhysicalDeviceVulkan11Features": {
@@ -1197,8 +1192,7 @@
           "maintenance4": true
         },
         "VkPhysicalDeviceRobustness2FeaturesEXT": {
-          "nullDescriptor": true,
-          "robustImageAccess2": true
+          "nullDescriptor": true
         },
         "VkPhysicalDeviceLineRasterizationFeaturesEXT": {
           "bresenhamLines": true

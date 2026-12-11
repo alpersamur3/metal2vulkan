@@ -3,14 +3,18 @@
 //! `rfb_span` store a position and no clip distance) and `engine/fan_clip_distances`
 //! (`fan_clip_triangle` stores six clip distances of its own):
 //!
-//! - On every profile, under the input, each states `RuntimeFact::DepthRangeFold`, places
-//!   `PushField::DepthRangeFold` (8 bytes), records `PrecisionNote::DeviceArithmetic`, declares
-//!   two clip distances after its own (`ClipDistance` of 2, and of 8 for six of its own), and
-//!   passes L3 (`spirv-val` and requirements within the profile). Without it the same functions
-//!   state none of it and declare only their own.
+//! - On every profile that reports `shaderClipDistance`, under the input, each states
+//!   `RuntimeFact::DepthRangeFold`, places `PushField::DepthRangeFold` (8 bytes), records
+//!   `PrecisionNote::DeviceArithmetic`, declares two clip distances after its own
+//!   (`ClipDistance` of 2, and of 8 for six of its own), and passes L3 (`spirv-val` and
+//!   requirements within the profile). Without it the same functions state none of it and
+//!   declare only their own.
 //! - A device whose `maxClipDistances` or `maxCombinedClipAndCullDistances` is below the
 //!   function's own clip distances plus two refuses the variant (`Unsupported` naming
 //!   `Feature::ClipDistance` and the limit), and compiles the function without it.
+//! - A device that does not report `shaderClipDistance` refuses the variant (`Unsupported`
+//!   naming `Feature::ClipDistance` and the feature), and compiles the function without it: the
+//!   fold's two clip distances are the function's own plus two.
 //! - A fragment function compiles as without the input.
 //! - Under the identity domains (`Device::from_queries`, the runtime's), a render pipeline whose
 //!   vertex function is folded (`VariantKey::depth_range_fold`) is made: its push field is one
@@ -24,7 +28,7 @@ use std::path::Path;
 
 use crate::budget::Budget;
 use crate::cache::VariantKey;
-use crate::device::requirements::VkLimit;
+use crate::device::requirements::{VkFeature, VkLimit};
 use crate::device::{Device, DeviceDescription, DeviceProfile};
 use crate::error::{Capability, Error, Feature, Unsupported};
 use crate::library::FunctionArtifact;
@@ -205,6 +209,44 @@ fn a_fold_past_the_clip_distance_limits_is_refused() {
         compile_with(&fan, "fan_clip_triangle", &p, &inputs(false))
             .unwrap_or_else(|e| panic!("{past:?}: {e}"));
     }
+}
+
+/// The fold's two clip distances need `shaderClipDistance`, as the function's own do: a device
+/// that does not report it (`runtime-floor`, where `shaderClipDistance` is optional and enabled
+/// only where reported) compiles the vertex function without the fold and refuses the fold, naming
+/// the feature, and one that reports it folds the same function.
+#[test]
+fn a_fold_without_clip_distance_is_refused() {
+    let Some(viewports) = fixture("rfb_viewports") else {
+        return;
+    };
+    let floor = crate::pipeline::testing::profile("runtime-floor").expect("runtime-floor");
+    assert!(!floor
+        .enabled()
+        .features
+        .contains(&VkFeature::ShaderClipDistance));
+    let plain = compile_with(&viewports, "rfb_full", &floor, &inputs(false))
+        .unwrap_or_else(|e| panic!("the floor without the fold: {e}"));
+    assert!(!plain.facts.contains(&RuntimeFact::DepthRangeFold));
+    let refusal = compile_with(&viewports, "rfb_full", &floor, &inputs(true))
+        .map(|_| ())
+        .map_err(unlocated);
+    assert_eq!(
+        refusal,
+        Err(Error::Unsupported(Unsupported::needs(
+            Feature::ClipDistance,
+            Capability::Feature(VkFeature::ShaderClipDistance),
+        ))),
+        "the fold on a device without shaderClipDistance"
+    );
+    let reported = crate::pipeline::testing::profile("moltenvk-m3").expect("moltenvk-m3");
+    assert!(reported
+        .enabled()
+        .features
+        .contains(&VkFeature::ShaderClipDistance));
+    let folded = compile_with(&viewports, "rfb_full", &reported, &inputs(true))
+        .unwrap_or_else(|e| panic!("the fold where reported: {e}"));
+    assert!(folded.facts.contains(&RuntimeFact::DepthRangeFold));
 }
 
 /// Under the identity domains, on the runtime's devices' profiles, a render pipeline of a folded

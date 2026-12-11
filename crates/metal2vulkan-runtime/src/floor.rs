@@ -442,8 +442,9 @@ pub struct Features {
     /// `VK_KHR_fragment_shader_barycentric`: read where the device lists it, and enabled where it
     /// reports `fragmentShaderBarycentric` ([`BARYCENTRIC_EXTENSIONS`]).
     pub barycentric: vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR<'static>,
-    /// `VkPhysicalDeviceRobustness2FeaturesEXT`, of `VK_EXT_robustness2`: `nullDescriptor` and
-    /// `robustImageAccess2` are enabled, never the robust buffer access beside them.
+    /// `VkPhysicalDeviceRobustness2FeaturesEXT`, of `VK_EXT_robustness2`: `nullDescriptor` is
+    /// required, `robustImageAccess2` is enabled where reported, never the robust buffer access
+    /// beside them.
     pub robustness2: vk::PhysicalDeviceRobustness2FeaturesEXT<'static>,
     /// `VkPhysicalDevicePortabilitySubsetFeaturesKHR`, of `VK_KHR_portability_subset`: read and
     /// enabled only where the device lists it, and then only the portability features the floor asks
@@ -654,9 +655,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // An image access out of range: a write or an atomic is dropped and a read answers zero, as
     // Metal's, with no guard in the shader. Vulkan 1.3's.
     feature!(vulkan13.robust_image_access => RobustImageAccess),
-    // An image read out of range answers Metal's texel exactly, alpha 1 for a format without
-    // alpha, a fetch past the view's levels included, so a read takes no check in the shader.
-    feature!(robustness2.robust_image_access2 => RobustImageAccess2),
     // A render pipeline's color attachments blend each by its own state, as Metal's do, and a
     // fragment function writes and atomically updates device memory, as Metal's may. Vulkan 1.4
     // requires both of every graphics device.
@@ -689,25 +687,17 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // The depth clip mode `Clamp` (`setDepthClipMode:`), a pipeline's depth clamp, the device's
     // own. Vulkan 1.4 and Roadmap 2022 require it of every device.
     feature!(core.depth_clamp => DepthClamp),
-    // A vertex or post-tessellation vertex function's `[[clip_distance]]`, the device's own
-    // clipping. Every floor driver reports it.
-    feature!(core.shader_clip_distance => ShaderClipDistance),
     // A render pipeline of a post-tessellation vertex function draws its patches through the
     // device's tessellator: a synthesized control stage reads each patch's factors through their
     // address, and the function is the evaluation stage. A device without it is below the floor.
     feature!(core.tessellation_shader => TessellationShader),
-    // A post-tessellation vertex function's `[[point_size]]`, which a point draw of its patches
-    // takes. Without it the device draws every such point at size 1. Every floor driver reports
-    // it.
-    feature!(core.shader_tessellation_and_geometry_point_size => ShaderTessellationAndGeometryPointSize),
     // A vertex function's `[[render_target_array_index]]` in a layered pass: one form, its `Layer`
     // output (written 0 for an index at or past the pass's length), in every pass. Every venue's
     // driver reports it.
     feature!(vulkan12.shader_output_layer => ShaderOutputLayer),
-    // Several viewports and scissors (`setViewports:count:`), and a vertex function's
-    // `[[viewport_array_index]]`: one form, its `ViewportIndex` output (written 0 for an index at
-    // or past the encoder's viewport count). Every venue's driver reports both.
-    feature!(core.multi_viewport => MultiViewport),
+    // A vertex function's `[[viewport_array_index]]`: one form, its `ViewportIndex` output
+    // (written 0 for an index at or past the encoder's viewport count). Every venue's driver
+    // reports it.
     feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex),
     // A point drawn at the size its vertex function writes, up to the device's `pointSizeRange`:
     // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
@@ -720,9 +710,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // A fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, runs once
     // per covered sample, as Metal runs it. Vulkan 1.4 and Roadmap 2022 require it of every device.
     feature!(core.sample_rate_shading => SampleRateShading),
-    // A vertex or post-tessellation vertex function writes and atomically updates device memory,
-    // as Metal's may. A device without it is below the floor.
-    feature!(core.vertex_pipeline_stores_and_atomics => VertexPipelineStoresAndAtomics),
     // A `Counting` visibility result is the count of samples that passed: a precise occlusion
     // query's, which `Boolean` takes too. Roadmap 2022 requires it of every device, and every
     // venue's driver reports it.
@@ -805,6 +792,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     // the device offers it, else a branch over the offset's values, each with its value as
     // `ConstOffset` (Vulkan 1.0's).
     feature!(maintenance8.maintenance8 => Maintenance8),
+    // An image read out of range answers Metal's texel exactly, alpha 1 for a format without
+    // alpha, a fetch past the view's levels included, so a read takes no check in the shader where
+    // reported; elsewhere the translator emits an in-shader bounds check.
+    feature!(robustness2.robust_image_access2 => RobustImageAccess2),
 ];
 
 /// The feature of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): enabled where the
@@ -837,6 +828,34 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
 /// `alphaToOneEnable` (each sample's alpha 1 after the coverage is taken), and refuses on a device
 /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
 pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
+
+/// The feature device creation enables where the device reports it, for a vertex or
+/// post-tessellation vertex function's `[[clip_distance]]` and the render encoder's depth-range
+/// folding twin; the translator refuses clip distances on a device without it and the encoder
+/// refuses out-of-range viewport depths (`DrawKind::Viewport`). No answer chooses a second form.
+pub(crate) const CLIP_DISTANCES: &[Feature] =
+    &[feature!(core.shader_clip_distance => ShaderClipDistance)];
+
+/// The optional Vulkan tessellation point-size feature device creation enables where the device
+/// reports it. Because the tessellator emits triangles, the translator drops any `[[point_size]]`
+/// output from a post-tessellation vertex function and still compiles it without this feature. No
+/// answer chooses a second form.
+pub(crate) const TESS_POINT_SIZES: &[Feature] = &[feature!(
+    core.shader_tessellation_and_geometry_point_size => ShaderTessellationAndGeometryPointSize
+)];
+
+/// The feature device creation enables where the device reports it, for setting more than one
+/// viewport or scissor rectangle (`setViewports:count:`, `setScissorRects:count:`), which the
+/// render encoder refuses on a device without it (`DrawKind::Viewports`). No answer chooses a
+/// second form.
+pub(crate) const MULTI_VIEWPORTS: &[Feature] = &[feature!(core.multi_viewport => MultiViewport)];
+
+/// The feature device creation enables where the device reports it, for a vertex or
+/// post-tessellation vertex function's writes and atomics on device memory, which the translator
+/// refuses on a device without it (`Feature::StageStoresAndAtomics`). No answer chooses a second
+/// form.
+pub(crate) const VERTEX_STORES: &[Feature] =
+    &[feature!(core.vertex_pipeline_stores_and_atomics => VertexPipelineStoresAndAtomics)];
 
 /// The feature of `VK_KHR_shader_quad_control` (one of [`OPTIONAL_EXTENSIONS`]), which device
 /// creation enables where the device lists the extension and reports it: a fragment function whose
@@ -960,6 +979,10 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
     MIN_LOD_CLAMPS,
     FILL_MODES,
     ALPHA_TO_ONE,
+    CLIP_DISTANCES,
+    TESS_POINT_SIZES,
+    MULTI_VIEWPORTS,
+    VERTEX_STORES,
     QUAD_CONTROL,
     PIXEL_INTERLOCK,
     BARYCENTRICS,
@@ -1198,6 +1221,9 @@ pub struct Capabilities {
     /// takes the offset as its own `Offset` operand. Where it is false, the sample branches over
     /// the offset's values, each branch with its value as `ConstOffset`.
     pub texel_offset_operand: bool,
+    /// `robustImageAccess2` (`VK_EXT_robustness2`): an out-of-bounds image read returns Metal's
+    /// texel with no in-shader check; where it is false, the translator emits the bounds check.
+    pub robust_image_access2: bool,
     /// Always true: the floor's descriptor limits hold the sampled-texture array's second
     /// elements, so a draw may read, through a texture, an attachment its own pass renders on
     /// every device, as Metal reads a render target. It reads through the attachment feedback loop
@@ -1259,6 +1285,7 @@ impl std::fmt::Debug for Capabilities {
                 &self.subgroup_uniform_control_flow,
             )
             .field("texel_offset_operand", &self.texel_offset_operand)
+            .field("robust_image_access2", &self.robust_image_access2)
             .field("attachment_reads", &self.attachment_reads)
             .field("feedback_loop", &self.feedback_loop)
             .field("extensions", &self.extensions)
@@ -1590,6 +1617,10 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
         .chain(MIN_LOD_CLAMPS)
         .chain(FILL_MODES)
         .chain(ALPHA_TO_ONE)
+        .chain(CLIP_DISTANCES)
+        .chain(TESS_POINT_SIZES)
+        .chain(MULTI_VIEWPORTS)
+        .chain(VERTEX_STORES)
         .chain(QUAD_CONTROL)
         .chain(PIXEL_INTERLOCK)
     {
@@ -1670,6 +1701,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
             .shader_subgroup_uniform_control_flow
             == vk::TRUE,
         texel_offset_operand: features.maintenance8.maintenance8 == vk::TRUE,
+        robust_image_access2: features.robustness2.robust_image_access2 == vk::TRUE,
         attachment_reads,
         feedback_loop,
         raster_order,
