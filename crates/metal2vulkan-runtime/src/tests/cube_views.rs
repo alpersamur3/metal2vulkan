@@ -606,3 +606,42 @@ mod on_device {
         });
     }
 }
+
+#[test]
+fn texture_view_type_casts_allow_1d_and_multisample_array_pairs() {
+    use crate::texture::view_type_check;
+    use crate::{Error, Gap, Refusal, TextureType as T, TextureViewKind};
+
+    assert!(view_type_check(T::Type1D, T::Type1DArray, 1, 1, false).is_ok());
+    assert!(view_type_check(T::Type1DArray, T::Type1D, 1, 4, false).is_ok());
+    assert!(view_type_check(T::Type2DMultisample, T::Type2DMultisampleArray, 1, 1, false).is_ok());
+    assert!(view_type_check(T::Type2DMultisampleArray, T::Type2DMultisample, 1, 4, false).is_ok());
+    assert!(view_type_check(T::Type2DMultisampleArray, T::Type2DMultisampleArray, 2, 4, false).is_ok());
+
+    assert!(matches!(
+        view_type_check(T::Type1DArray, T::Type1D, 2, 4, false),
+        Err(Error::Refused(Refusal::TextureViewSlices {
+            texture_type: T::Type1D,
+            slice_count: 2,
+        }))
+    ));
+    assert!(matches!(
+        view_type_check(T::Type2DMultisampleArray, T::Type2DMultisample, 2, 4, false),
+        Err(Error::Refused(Refusal::TextureViewSlices {
+            texture_type: T::Type2DMultisample,
+            slice_count: 2,
+        }))
+    ));
+    assert!(matches!(
+        view_type_check(T::Type2D, T::Type2DMultisample, 1, 1, false),
+        Err(Error::Unsupported(Gap::TextureView {
+            kind: TextureViewKind::TextureType,
+        }))
+    ));
+    assert!(matches!(
+        view_type_check(T::Type3D, T::Type2DArray, 1, 1, false),
+        Err(Error::Unsupported(Gap::TextureView {
+            kind: TextureViewKind::TextureType,
+        }))
+    ));
+}

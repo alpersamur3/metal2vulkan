@@ -6213,38 +6213,13 @@ impl Texture {
         }
         let own_format_only =
             !flagged && !formats::views_without_usage(p.pixel_format, pixel_format);
-        let every_slice = slice_count == self::slices(p);
-        let fits = match texture_type {
-            T::Type2D => slice_count == 1,
-            T::Cube => slice_count == 6,
-            T::CubeArray => slice_count.is_multiple_of(6),
-            _ => true,
-        };
-        if !fits {
-            return Err(Error::Refused(Refusal::TextureViewSlices {
-                texture_type,
-                slice_count,
-            }));
-        }
-        // Metal's casts (Apple's `makeTextureView(pixelFormat:textureType:levels:slices:)`): 1D to
-        // 1D, 2D to 2D or a 2D array, a 2D array, a cube or a cube array to any of those four, and
-        // 3D to 3D. Vulkan views a cube's or a cube array's image, which is cube-compatible, as a
-        // 2D texture, a 2D array of its layers, a cube of six of them or a cube array of a multiple
-        // of six (`imageCubeArray`, in the floor), and any image as a 2D array of one layer, with
-        // no query, so each is one form on every device.
-        match (p.texture_type, texture_type) {
-            (from, to) if from == to => {
-                let subrange = matches!(to, T::Type1DArray | T::Type2DArray | T::CubeArray);
-                if !every_slice && !subrange {
-                    return gap(TextureViewKind::Slices);
-                }
-            }
-            (T::Type2D, T::Type2DArray) | (T::Type2DArray, T::Type2D) => {}
-            (T::Cube | T::CubeArray, T::Type2D | T::Type2DArray | T::Cube | T::CubeArray) => {}
-            (T::Type2DArray, T::Cube | T::CubeArray) if inner.imaged().cube => {}
-            (T::Type2DArray, T::Cube | T::CubeArray) => return gap(TextureViewKind::CubeOfArray),
-            _ => return gap(TextureViewKind::TextureType),
-        }
+        view_type_check(
+            p.texture_type,
+            texture_type,
+            slice_count,
+            self::slices(p),
+            inner.imaged().cube,
+        )?;
         let mut d = *p;
         d.texture_type = texture_type;
         [d.width, d.height, d.depth] =
@@ -9780,4 +9755,53 @@ mod bgra_twin_tests {
         assert_eq!(own_storage(PixelFormat::RGBA8UnormSRGB, rgba, view), view);
         assert_eq!(own_storage(PixelFormat::RGBA8Unorm, None, view), view);
     }
+}
+
+/// Checks whether a texture of type `from` (`total_slices` slices, `cube` when cube-compatible)
+/// can be viewed as `to` over `slice_count` slices, matching Metal's
+/// `makeTextureView(pixelFormat:textureType:levels:slices:)` casts (1D <-> 1DArray, 2D <->
+/// 2DArray, 2DMultisample <-> 2DMultisampleArray, Cube/CubeArray <-> 2D/2DArray/Cube/CubeArray,
+/// cube-compatible 2DArray -> Cube/CubeArray).
+pub(crate) fn view_type_check(
+    from: TextureType,
+    to: TextureType,
+    slice_count: u32,
+    total_slices: u32,
+    cube: bool,
+) -> Result<(), Error> {
+    use TextureType as T;
+    let gap = |kind| Err(Error::Unsupported(Gap::TextureView { kind }));
+    let every_slice = slice_count == total_slices;
+    let fits = match to {
+        T::Type1D | T::Type2D | T::Type2DMultisample => slice_count == 1,
+        T::Cube => slice_count == 6,
+        T::CubeArray => slice_count.is_multiple_of(6),
+        _ => true,
+    };
+    if !fits {
+        return Err(Error::Refused(Refusal::TextureViewSlices {
+            texture_type: to,
+            slice_count,
+        }));
+    }
+    match (from, to) {
+        (from, to) if from == to => {
+            let subrange = matches!(
+                to,
+                T::Type1DArray | T::Type2DArray | T::CubeArray | T::Type2DMultisampleArray
+            );
+            if !every_slice && !subrange {
+                return gap(TextureViewKind::Slices);
+            }
+        }
+        (T::Type1D, T::Type1DArray) | (T::Type1DArray, T::Type1D) => {}
+        (T::Type2D, T::Type2DArray) | (T::Type2DArray, T::Type2D) => {}
+        (T::Type2DMultisample, T::Type2DMultisampleArray)
+        | (T::Type2DMultisampleArray, T::Type2DMultisample) => {}
+        (T::Cube | T::CubeArray, T::Type2D | T::Type2DArray | T::Cube | T::CubeArray) => {}
+        (T::Type2DArray, T::Cube | T::CubeArray) if cube => {}
+        (T::Type2DArray, T::Cube | T::CubeArray) => return gap(TextureViewKind::CubeOfArray),
+        _ => return gap(TextureViewKind::TextureType),
+    }
+    Ok(())
 }
