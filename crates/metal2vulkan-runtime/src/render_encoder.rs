@@ -2723,6 +2723,29 @@ impl RenderCommandEncoder {
         Ok(())
     }
 
+    /// OneiOS (rt patch 0020, reduced to upstream's barrier model): `textureBarrier` and
+    /// `memoryBarrierWithScope:` of `MTLBarrierScopeRenderTargets` alone. What earlier draws
+    /// rendered is ordered before what later draws read of the attachments through textures, and
+    /// nothing else, so the rendering never ends here, even after a draw that wrote memory (which
+    /// Metal orders only by a barrier of the buffer or texture scope,
+    /// [`memory_barrier`](Self::memory_barrier)): after draws, every shadow holds nothing from then,
+    /// and where the pass moved an image to the feedback layout, the barrier is owed to the next
+    /// draw that reads an attachment, as after draws that only rendered. Never refused while a
+    /// visibility result's query counts, as it ends nothing.
+    ///
+    /// The render server's passes call it between draws that also write buffers (live v0.1.49:
+    /// `backboardd` 22229 barrier splits of 41730).
+    pub fn texture_barrier(&mut self) -> Result<(), Error> {
+        if self.drew {
+            for shadowed in &mut self.shadowed {
+                shadowed.barrier();
+            }
+            self.in_place_owed = true;
+        }
+        self.owed |= self.drew && !self.moved.is_empty();
+        Ok(())
+    }
+
     /// Whether the pass renders through a render pass object of the own inputs form
     /// (`crate::render_pass::Begun::inputs`), on a device without the feedback loop: its draws
     /// take their contents' `VkPipeline`s of that form and read its colours in place. False on a
