@@ -779,23 +779,57 @@ declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float
 
 /// Two `read_write` argument-buffer textures of one heap class are one array, so a read through one
 /// member and a write through the other may meet at one element out of bounds. Where the device is
-/// left both (`robustImageAccess2`), the class's array is `Volatile` and every group of it says so;
-/// where the shader checks reads and guards writes, none is, and the module passes L3 either way.
+/// left both (`robustImageAccess2`), the class's array is volatile and every group of it says so:
+/// on a device with the Vulkan memory model and its device scope the kernel takes that model and
+/// each of its image reads and writes carries `VolatileTexel`
+/// (`sync::memory_model::volatile_images`), and on one without, the array is decorated
+/// `Volatile`. Where the shader checks reads and guards writes, none is, and the module passes L3
+/// every way.
 #[test]
 fn a_heap_class_read_and_written_through_two_members_is_volatile() {
+    use crate::device::requirements::VkFeature;
+    use crate::lower::sync::barrier::BarrierModel;
+    use crate::spirv::ir::Inst;
     let Some(bc) = assemble("heap_rw", HEAP_RW) else {
         return;
     };
-    for (p, volatile) in [(m3(), true), (without_robust_images("moltenvk-m3"), false)] {
-        let (plan, _) = typed_module(&bc, "heap_rw", &p).expect("heap_rw");
+    let model = [
+        VkFeature::VulkanMemoryModel,
+        VkFeature::VulkanMemoryModelDeviceScope,
+    ];
+    let without_model = crate::pipeline::testing::profile_without("moltenvk-m3", &model)
+        .expect("moltenvk-m3 without the memory model");
+    for (p, volatile, vulkan) in [
+        (m3(), true, true),
+        (without_model, true, false),
+        (without_robust_images("moltenvk-m3"), false, false),
+    ] {
+        let (plan, m) = typed_module(&bc, "heap_rw", &p).expect("heap_rw");
+        let model = plan.families.memory_model.model;
+        assert_eq!(
+            model == BarrierModel::Vulkan,
+            vulkan,
+            "{volatile}: {model:?}"
+        );
+        let texels: Vec<_> = (m.blocks().iter().flat_map(|b| b.insts.iter()))
+            .filter_map(|n| match &n.inst {
+                Inst::ImageRead { mem, .. } | Inst::ImageWrite { mem, .. } => Some(*mem),
+                _ => None,
+            })
+            .collect();
+        assert!(!texels.is_empty(), "{volatile}");
+        assert!(
+            texels.iter().all(|t| t.volatile() == vulkan),
+            "{volatile}: {texels:?}"
+        );
         let heap = &plan.families.texture.heap;
         assert_eq!(heap.len(), 2, "two members, two groups");
         let classes: Vec<_> = heap.values().map(|h| h.class).collect();
         assert!(classes.iter().all(|c| c.is_some() && *c == classes[0]));
         assert!(heap.values().all(|h| h.volatile == volatile), "{volatile}");
         let a = ok(&bc, "heap_rw", &p);
-        // The emitted module says so: the class's one heap array is decorated `Volatile`, and
-        // nothing else is .
+        // The emitted module says so: under `GLSL450` the class's one heap array is decorated
+        // `Volatile`, and nothing else is.
         let w = &a.module.words;
         let volatile_ids: Vec<u32> = insts(w)
             .iter()
@@ -804,7 +838,11 @@ fn a_heap_class_read_and_written_through_two_members_is_volatile() {
             .collect();
         let arrays = image_arrays(&a);
         assert_eq!(arrays.len(), 1, "one class, one array");
-        let want = if volatile { arrays } else { Vec::new() };
+        let want = if volatile && !vulkan {
+            arrays
+        } else {
+            Vec::new()
+        };
         assert_eq!(volatile_ids, want, "{volatile}");
     }
 }

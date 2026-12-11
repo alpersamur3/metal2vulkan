@@ -3,7 +3,8 @@
 //! - **The choice.** Every module is `GLSL450` (Metal's default: non-atomic device writes are not
 //!   coherent across threadgroups within a dispatch), unless it contains a decoded `*_coherent`
 //!   access on a profile with `vulkanMemoryModel` and its device scope, whose lowering calls
-//!   [`require_vulkan`] ([`coherent_access`]). The model is the family's plan
+//!   [`require_vulkan`] ([`coherent_access`]), or a kernel's volatile image on such a profile
+//!   ([`volatile_images`]). The model is the family's plan
 //!   ([`MemoryModelPlan::model`]); `sync::barrier::memory_model` reads it when it emits barrier and
 //!   fence semantics (`MakeAvailable`/`MakeVisible` only under `Vulkan`).
 //! - **Coherent accesses without the Vulkan model** ([`coherent_access`]). On a profile without
@@ -82,6 +83,7 @@ use crate::lower::strategy::FamilyStrategy;
 use crate::lower::sync::barrier::{self, BarrierModel};
 use crate::memory::leaf::Coherence;
 use crate::pipeline::interface::BufferForm;
+use crate::pipeline::sym::Stage;
 use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
 use crate::spirv::error::BResult;
 use crate::spirv::ir::{ExecMode, MemoryOrder, Scope, Semantics};
@@ -149,6 +151,20 @@ impl Default for MemoryModelPlan {
 pub fn require_vulkan(cx: &mut SelectCx<'_>) {
     cx.families.memory_model.model = BarrierModel::Vulkan;
     note_device_scope(cx);
+}
+
+/// Select the Vulkan memory model for a kernel with volatile images (`texture::slot`'s
+/// `volatile`) on a profile with `vulkanMemoryModel` and its device scope: each access of such an
+/// image carries `VolatileTexel` (`texture::volatile_texel`) in place of the `Volatile`
+/// decoration `GLSL450` takes. The two say the same of the image's texels (`Volatile` is the
+/// same operand under both models), but a compiler may take only the one: the PowerVR C-Series
+/// driver's (26.1) faults creating a compute pipeline whose array of storage images is decorated
+/// `Volatile` (#16). Nothing else changes: no operation gains `Device` scope. A kernel only: a
+/// fragment function's interlocked body keeps the model its coherent accesses choose.
+pub fn volatile_images(cx: &mut SelectCx<'_>) {
+    if cx.stage == Stage::Kernel && vulkan_model(cx.profile) {
+        cx.families.memory_model.model = BarrierModel::Vulkan;
+    }
 }
 
 /// The coherence of a buffer's `*_coherent` access on `cx`'s profile (module docs): under the
