@@ -7522,7 +7522,9 @@ pub(crate) trait TextureObject {
         let gap = |kind| Err(Error::Unsupported(Gap::RenderPass { kind }));
         let plane = match (d.texture_type, plane) {
             (
-                TextureType::Type2D
+                TextureType::Type1D
+                | TextureType::Type1DArray
+                | TextureType::Type2D
                 | TextureType::Type2DArray
                 | TextureType::Cube
                 | TextureType::CubeArray
@@ -7613,9 +7615,15 @@ pub(crate) trait TextureObject {
                     base_array_layer: first,
                     layer_count: layers,
                 };
-                let kind = match layers {
-                    1 => vk::ImageViewType::TYPE_2D,
-                    _ => vk::ImageViewType::TYPE_2D_ARRAY,
+                let is_1d = matches!(
+                    d.texture_type,
+                    TextureType::Type1D | TextureType::Type1DArray
+                );
+                let kind = match (is_1d, layers) {
+                    (true, 1) => vk::ImageViewType::TYPE_1D,
+                    (true, _) => vk::ImageViewType::TYPE_1D_ARRAY,
+                    (false, 1) => vk::ImageViewType::TYPE_2D,
+                    (false, _) => vk::ImageViewType::TYPE_2D_ARRAY,
                 };
                 // SAFETY: the image is bound, of the texture's format or mutable with it listed,
                 // and lists the word's format where the view is of it, holds the level and layers
