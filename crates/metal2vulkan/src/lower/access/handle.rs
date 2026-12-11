@@ -424,7 +424,7 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<Option<DemoteTy>, 
     // A phi's incoming constant is a handle only with exactly one candidate of the phi's class
     // ([`plan_phi_constants`]).
     let planned = matches!(v, Value::Inst(p) if cx.families.access.constant_phis.contains(&p));
-    if !planned && super::phis::incoming(cx, v)?.is_some_and(|i| i.constant) {
+    if !planned && super::phis::incoming(cx, v)?.is_some_and(|i| i.defined_constant) {
         return Err(refuse(AccessCause::ConstantOperand));
     }
     if identity_sampler(cx, v) {

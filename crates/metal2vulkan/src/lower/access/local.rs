@@ -966,6 +966,7 @@ pub(super) fn local_ptr(cx: &SelectCx<'_>, v: Value, home: Home) -> Result<Local
         .get(c)
         .ok_or_else(|| refuse(AccessCause::ConstantOperand))?;
     match (&k.value, home) {
+        (Const::Undef | Const::Poison, Home::Arena(_)) => Ok(LocalPtr::Offset(0)),
         (Const::GlobalAddr(g), Home::Constant(i))
             if cx
                 .memory
@@ -1038,7 +1039,7 @@ pub(super) fn local_ptr(cx: &SelectCx<'_>, v: Value, home: Home) -> Result<Local
             ))
         }
         // The null pointer (or an undefined one) of an arena that keeps its first word for it.
-        (Const::Null | Const::Undef | Const::Poison, Home::Arena(arena))
+        (Const::Null, Home::Arena(arena))
             if arena_null(cx, arena) =>
         {
             Ok(LocalPtr::Offset(0))
@@ -1068,7 +1069,7 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<Option<DemoteTy>, 
             Home::Arena(arena) => arena_null(cx, arena) && !i.not_null,
             _ => false,
         };
-        if i.constant && !null_only {
+        if i.defined_constant && !null_only {
             return Err(refuse(AccessCause::ConstantOperand));
         }
     }

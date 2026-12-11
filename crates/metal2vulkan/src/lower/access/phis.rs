@@ -32,8 +32,8 @@ pub struct PhiFacts {
 /// What one pointer phi's incoming values hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Incoming {
-    /// Some incoming value is a constant.
-    pub(super) constant: bool,
+    /// Some incoming value is a defined constant (neither `undef` nor `poison`).
+    pub(super) defined_constant: bool,
     /// Some incoming value is a constant other than the null pointer (or an undefined one),
     /// whatever its space.
     pub(super) not_null: bool,
@@ -86,7 +86,7 @@ fn fill(cx: &SelectCx<'_>, facts: &mut PhiFacts, m: &mut Meter) -> Result<(), Er
             continue;
         }
         m.tick(1)?;
-        let mut constant = false;
+        let mut defined_constant = false;
         let mut not_null = false;
         let mut fat = None;
         let mut not_wide = false;
@@ -94,7 +94,8 @@ fn fill(cx: &SelectCx<'_>, facts: &mut PhiFacts, m: &mut Meter) -> Result<(), Er
             m.tick(1)?;
             let is_const = matches!(x, Value::Const(_));
             let null = pointer::null_constant(cx, *x);
-            constant |= is_const;
+            let undef = pointer::undef_constant(cx, *x);
+            defined_constant |= is_const && !undef;
             not_null |= is_const && !pointer::null_pointer_constant(cx, *x);
             not_wide |= !null && (is_const || !dynamic::is_wide(cx, *x));
             if fat.is_none() {
@@ -115,7 +116,7 @@ fn fill(cx: &SelectCx<'_>, facts: &mut PhiFacts, m: &mut Meter) -> Result<(), Er
         facts.phis.insert(
             id,
             Incoming {
-                constant,
+                defined_constant,
                 not_null,
                 fat: fat.unwrap_or(Fat::Plain),
                 not_wide,
