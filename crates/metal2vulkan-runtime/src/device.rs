@@ -1574,6 +1574,7 @@ pub(crate) fn start(
         .name(name.to_string())
         .spawn(move || {
             let _slot = counters.thread_started();
+            quality_of_service(thread::current().name().unwrap_or(""));
             drop(holding);
             body();
         })?;
@@ -2252,3 +2253,21 @@ impl Drop for Core {
         }
     }
 }
+
+/// OneiOS (rt patch 0004): on Apple systems, a runtime thread's quality-of-service class. The threads that bring command
+/// buffers to the GPU and their handlers to the program (`m2v-submit`, `m2v-complete`) run at the user-interactive class, the
+/// others at least at user-initiated: at the default class they woke up to 50 ms late behind the program's own threads on iOS
+/// (NativeMetal 0023 on the old runtime). Elsewhere nothing changes.
+#[cfg(target_vendor = "apple")]
+fn quality_of_service(name: &str) {
+    // qos_class_t (sys/qos.h): QOS_CLASS_USER_INTERACTIVE 0x21, QOS_CLASS_USER_INITIATED 0x19.
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+    }
+    let class = if matches!(name, "m2v-submit" | "m2v-complete") { 0x21 } else { 0x19 };
+    // SAFETY: a call on this thread with a valid class; a refusal leaves the class as it was.
+    let _ = unsafe { pthread_set_qos_class_self_np(class, 0) };
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn quality_of_service(_name: &str) {}
