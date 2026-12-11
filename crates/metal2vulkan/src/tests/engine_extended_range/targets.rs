@@ -888,7 +888,8 @@ fn two_plane_targets_render_their_alpha_planes_past_the_last_attachment() {
 ///
 /// Paths without that ordering guarantee — dynamic rendering / feedback-loop paths with empty
 /// `input_attachments`, devices lacking `RasterizationOrderColorAttachmentAccess`, arrayed
-/// fetches, or alpha planes past `IN_PLACE_COLORS` — retain the existing pipeline refusal.
+/// fetches, or alpha planes past `IN_PLACE_COLORS` — refuse shader blending. Devices lacking
+/// the feature can still multiply a two-plane target using fixed-function blending.
 #[test]
 fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
     use crate::device::requirements::VkFeature;
@@ -1142,6 +1143,29 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
             false,
             &unordered,
         );
+        if name == "multiply" {
+            inputs.input_attachments.clear();
+            let v = compile(&bc, "rt6_fill_vertex", &unordered).expect("vertex");
+            let f = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &inputs)
+                .expect("fixed-function multiply");
+            assert!(f.interface.in_place_colors.is_empty());
+            assert!(f
+                .precision
+                .contains(&PrecisionNote::ExtendedRangeBlendWindow));
+            let l = link(&[&v, &f], &render(&r), &unordered).expect("multiply link");
+            let states = &l.graphics.as_ref().unwrap().color_attachments;
+            let rgb = states[0].unwrap().blend.unwrap();
+            assert_eq!(
+                (rgb.src_color, rgb.dst_color),
+                (V::SRC_ALPHA, V::ONE_MINUS_SRC_COLOR)
+            );
+            assert_eq!((rgb.src_alpha, rgb.dst_alpha), (V::ZERO, V::ZERO));
+            let alpha = states[1].unwrap().blend.unwrap();
+            assert_eq!((alpha.src_color, alpha.dst_color), (V::DST_COLOR, V::ZERO));
+            let w = relocate(&f, &l.table).expect("relocate");
+            check_words_valid(&w, &f.requirements, &unordered).expect("multiply L3");
+            continue;
+        }
         let e = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &inputs)
             .expect_err("unordered device must refuse shader blend");
         assert!(

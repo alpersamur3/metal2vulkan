@@ -1100,16 +1100,20 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
   such attachment's plane at `n + k`, `n` one past the last attachment, as a render pass of the
   same formats places it), which the function writes, under the mask's alpha bit, with the alpha's
   byte over 255 (the output through `half`, clamped to `[0, 1]`, a NaN 0, `RoundHalfEven(a * 255)`);
-  a clear stores the clear alpha's byte. A blend of the color plane reads the source's alpha from
+  a clear stores the clear alpha's byte. For RGB multiply (`DestinationColor`, `Zero`, `Add`)
+  without rasterization-order color attachment access, the first output's alpha lane carries
+  XR black (`384 / 1023`). Vulkan blends the color plane using the complement of the source
+  mask and applies the alpha equation separately. A blend that needs the source's alpha reads it from
   the first output's alpha lane (`SRC_ALPHA`: Vulkan takes no dual-source factor past color
   attachment 0) and blends the two top bits to zeros, with the notes above; the alpha plane blends
   Metal's alpha equation natively in red, a factor of the source's or the destination's colour
   reading its alpha and the blend colour's its alpha (`CONSTANT_ALPHA`), its byte rounded at every
   draw (`PrecisionNote::ExtendedRangeBlend`). Refused at the attachment: a blend whose color terms
   read the destination alpha (a factor of it, or the saturated source alpha), the source's colour
-  as a destination factor, the destination or blend colour, a second output, or a reverse
-  subtraction (`Unsupported{Format}` naming `FormatCause::TwoPlaneBlend`); a pipeline of more than
-  one raster sample (`FormatCause::TwoPlaneSamples`); and a plane past the device's
+  as a destination factor, the destination colour outside that multiply, the blend colour,
+  a second output, or reverse subtraction (`Unsupported{Format}` naming
+  `FormatCause::TwoPlaneBlend`); a pipeline of more than one raster sample
+  (`FormatCause::TwoPlaneSamples`); and a plane past the device's
   `maxColorAttachments` (`Unsupported{InterfaceComponents}` naming the limit). A write the
   function would compute over its own read of the attachment, where no Vulkan blend or write mask
   gives Metal's, is not built (`Unsupported{FramebufferFetch}`, not implemented, on every device):
@@ -2482,7 +2486,9 @@ category, and says what makes an operation carry the note and what may differ. E
   destination factor Vulkan reads from a second output where Metal's value of it can leave
   `[0, 1]`, decided from the blend's factors and operations at the corners of the source's range.
   Vulkan clamps both to `[0, 1]`, so a source outside the window stores a code up to 386 from
-  Metal's. An addition of one and one with a negative source, and premultiplied source-over with a
+  Metal's. Fixed-function multiply on `RGB10A8_2P_XR10` also carries this note because the
+  UNORM attachment clamps the source mask to `[0, 1]`.
+  An addition of one and one with a negative source, and premultiplied source-over with a
   source below `-0.7529` times its alpha, are outside it: on the conformance suite's random
   sources, 12,450 of 32,768 `BGRA10_XR` channels and 8,421 of 24,576 `BGR10_XR` ones under the
   addition, and 4,724 of 32,768 and 4,233 of 24,576 under premultiplied source-over, lie more than
