@@ -157,6 +157,7 @@ pub(super) fn at_the_floor() -> Queried {
         memory: memory(&[DEVICE_LOCAL, SHARED_MEMORY, RING_MEMORY]),
         time_domains: TIME_DOMAINS.to_vec(),
         generated_commands: crate::dgc::DgcProperties::default(),
+        tile_image: vk::PhysicalDeviceShaderTileImagePropertiesEXT::default(),
     }
 }
 
@@ -2518,6 +2519,7 @@ fn every_device_the_loader_lists_is_above_the_floor() {
             mut pipeline_robustness,
             mut extended_dynamic_state,
             mut mesh,
+            mut tile_image,
         } = capabilities.features;
         let mut features = vk::PhysicalDeviceFeatures2::default()
             .features(core)
@@ -2550,6 +2552,9 @@ fn every_device_the_loader_lists_is_above_the_floor() {
         }
         if capabilities.raster_order {
             features = features.push_next(&mut raster_order);
+        }
+        if capabilities.tile_image_color_read {
+            features = features.push_next(&mut tile_image);
         }
         if enabled(ash::khr::vertex_attribute_divisor::NAME)
             || enabled(ash::ext::vertex_attribute_divisor::NAME)
@@ -2845,4 +2850,34 @@ fn a_mali_g715_shaped_device_is_above_the_floor() {
         vk::FALSE
     );
     assert_eq!(capabilities.features.robustness2.null_descriptor, vk::TRUE);
+}
+
+#[test]
+fn shader_tile_image_color_read_requires_feedback_loop_and_coherent_acceleration() {
+    let mut device = at_the_floor();
+    device
+        .extensions
+        .push(ash::ext::attachment_feedback_loop_layout::NAME.to_owned());
+    device.features.feedback_loop.attachment_feedback_loop_layout = vk::TRUE;
+    device
+        .extensions
+        .push(ash::ext::shader_tile_image::NAME.to_owned());
+    device
+        .features
+        .tile_image
+        .shader_tile_image_color_read_access = vk::TRUE;
+    device.tile_image.shader_tile_image_coherent_read_accelerated = vk::TRUE;
+    let caps = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    assert!(caps.tile_image_color_read);
+    assert!(caps.extensions.contains(&ash::ext::shader_tile_image::NAME));
+
+    device.tile_image.shader_tile_image_coherent_read_accelerated = vk::FALSE;
+    let unaccel = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    assert!(!unaccel.tile_image_color_read);
+    assert!(!unaccel.extensions.contains(&ash::ext::shader_tile_image::NAME));
+
+    device.tile_image.shader_tile_image_coherent_read_accelerated = vk::TRUE;
+    device.features.feedback_loop.attachment_feedback_loop_layout = vk::FALSE;
+    let no_loop = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    assert!(!no_loop.tile_image_color_read);
 }
