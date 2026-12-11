@@ -280,7 +280,7 @@ impl Shape {
                 .depth_stencil_resolve_attachment(resolved);
             subpass = subpass.push_next(&mut resolve);
         }
-        let two_subpasses = self.two_subpasses();
+        let two_subpasses = core.adreno_two_subpasses && self.two_subpasses();
         let active = u32::from(two_subpasses);
         // The own inputs form's self-dependency on the drawing subpass: a barrier recorded inside
         // it orders its colour attachment writes before its input attachment reads, by region

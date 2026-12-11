@@ -269,6 +269,9 @@ pub(crate) struct Core {
     /// Whether the driver's `vkCmdFillBuffer` writes nothing for some ranges
     /// ([`Core::fill_skips`]).
     fill_skips: bool,
+    /// Whether the device needs the Adreno 840 FlexRender two-subpass own-inputs workaround
+    /// (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`).
+    pub(crate) adreno_two_subpasses: bool,
     pub(crate) counters: Counters,
     /// What the device's timestamps count.
     pub(crate) ticks: Ticks,
@@ -996,6 +999,7 @@ impl Device {
             device_local,
             unified_memory,
             fill_skips,
+            adreno_two_subpasses: fill_skips,
             counters,
             ticks,
             calibrated,
