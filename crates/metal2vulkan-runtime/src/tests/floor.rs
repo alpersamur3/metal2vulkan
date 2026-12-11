@@ -2425,6 +2425,7 @@ fn every_device_the_loader_lists_is_above_the_floor() {
             mut robustness2,
             mut portability,
             mut feedback_loop,
+            mut raster_order,
             mut divisor,
             mut border_swizzle,
             mut linear_attachment,
@@ -2465,6 +2466,9 @@ fn every_device_the_loader_lists_is_above_the_floor() {
         }
         if capabilities.feedback_loop {
             features = features.push_next(&mut feedback_loop);
+        }
+        if capabilities.raster_order {
+            features = features.push_next(&mut raster_order);
         }
         if enabled(ash::khr::vertex_attribute_divisor::NAME)
             || enabled(ash::ext::vertex_attribute_divisor::NAME)

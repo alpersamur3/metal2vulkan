@@ -170,6 +170,11 @@ impl Results {
         self.taken.is_empty()
     }
 
+    /// Whether a visibility mode has a segment, including before its first draw.
+    pub(crate) fn has_segment(&self) -> bool {
+        self.segment.is_some()
+    }
+
     /// Whether a query counts the draws: begun in the rendering, it ends there, so nothing may
     /// end the rendering before the segment does.
     pub(crate) fn counting(&self) -> bool {

@@ -407,6 +407,10 @@ pub(crate) struct Draws {
     /// (`GraphicsState::writes_viewport_index`): its primitives reach every viewport the encoder
     /// set, where any other function's reach viewport 0.
     pub(crate) selects_viewport: bool,
+    /// The fragment function reads the primitive's index within the draw.
+    pub(crate) reads_primitive_id: bool,
+    /// A vertex function reads a draw base, which may be its `[[base_vertex]]`.
+    pub(crate) reads_draw_bases: bool,
     /// The push offset of the bit the fragment function keeps its fragments for
     /// (`PushField::StencilBit`), where its stencil output is drawn by bits
     /// (`RuntimeFact::StencilBitDraws`): each draw takes the draws of
@@ -1718,6 +1722,11 @@ fn draws(
                 t.control_point_index_type
             }),
         selects_viewport: pipeline.graphics.writes_viewport_index,
+        reads_primitive_id: pipeline.graphics.reads_primitive_id,
+        reads_draw_bases: pipeline
+            .dependencies
+            .iter()
+            .any(|d| d.fact == RuntimeFact::BaseVertexInstance),
         stencil_bit,
     };
     Ok((draws, (numbered, constexprs)))

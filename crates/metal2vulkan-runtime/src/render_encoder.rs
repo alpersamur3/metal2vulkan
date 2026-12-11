@@ -2605,6 +2605,15 @@ impl RenderCommandEncoder {
         building.count(Metric::AttachmentInPlaceReads);
     }
 
+    /// Restart before splitting a framebuffer-fetch draw. `ordered` clears `drew`, so first
+    /// mark pending writes stale in case a fetched attachment uses a shadow.
+    fn order_fetch_split(&mut self) -> Result<(), Error> {
+        if self.drew {
+            self.shadowed.iter_mut().for_each(Shadowed::barrier);
+        }
+        self.ordered()
+    }
+
     /// The pass writes memory outside its draws, a copy of a texture over a buffer or of a
     /// Managed buffer (`crate::over`) or a move of a heap texture an alias left stale
     /// (`crate::alias`), which may reach an image a draw reads through its shadow: every shadow
@@ -3585,6 +3594,76 @@ impl RenderCommandEncoder {
                 Some((buffer, reached, place, vk::IndexType::from_raw(ty.as_raw())))
             }
         };
+        // Without rasterization ordering, preserve the order of framebuffer fetches by
+        // issuing one triangle at a time so the in-pass barrier can order their reads.
+        // Restart before the list to store and reload the attachments. On Adreno 750 this
+        // avoids black edges on in-place reads, without copying attachments per triangle.
+        // Skip draws whose shaders can observe the split or whose results prevent it.
+        let separate_fetch_triangles = self.own_inputs()
+            && !self.core.raster_order
+            && self.pass.samples == vk::SampleCountFlags::TYPE_1
+            && !self.results.has_segment()
+            && topology == vk::PrimitiveTopology::TRIANGLE_LIST
+            && !restart
+            && instances.is_some_and(|[count, _]| count == 1)
+            && !draws.in_place_colors.is_empty()
+            && draws.planes_fetched.is_empty()
+            && !draws.patches
+            && !draws.reads_primitive_id
+            && !draws.writes_memory
+            && draws.stencil_bit.is_none();
+        if separate_fetch_triangles {
+            match call {
+                Call::Direct { vertex_start, vertex_count }
+                    if !draws.reads_draw_bases
+                        && vertex_count > 3
+                        && vertex_count.is_multiple_of(3)
+                        && vertex_start.checked_add(vertex_count).is_some() =>
+                {
+                    self.order_fetch_split()?;
+                    for offset in (0..vertex_count).step_by(3) {
+                        self.draw(
+                            (topology, restart),
+                            Call::Direct {
+                                vertex_start: vertex_start + offset,
+                                vertex_count: 3,
+                            },
+                            instances,
+                        )?;
+                    }
+                    return Ok(());
+                }
+                Call::Indexed {
+                    index_count,
+                    indices,
+                    base_vertex,
+                } if index_count > 3 && index_count.is_multiple_of(3) =>
+                {
+                    let size = match indices.index_type {
+                        IndexType::UInt16 => 2,
+                        IndexType::UInt32 => 4,
+                    };
+                    self.order_fetch_split()?;
+                    for offset in (0..index_count).step_by(3) {
+                        let indices = IndexBuffer {
+                            offset: indices.offset + u64::from(offset) * size,
+                            ..indices
+                        };
+                        self.draw(
+                            (topology, restart),
+                            Call::Indexed {
+                                index_count: 3,
+                                indices,
+                                base_vertex,
+                            },
+                            instances,
+                        )?;
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         let index_buffer = index.map(|(buffer, ..)| buffer);
         if self.dirty_offsets != [0; TABLES] {
             let updated = self.facts.held
