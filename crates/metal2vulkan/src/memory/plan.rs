@@ -281,6 +281,11 @@ pub struct SharedPlan {
     pub bytes: u64,
 }
 
+/// The most bytes a constant indexed at run time keeps as a `Private` variable; a larger one is read
+/// from the constant blob (OneiOS rt 0010: Adreno backs `Private` arrays per fiber and refuses a
+/// 192 KiB table such as MercuryPoster's Flocon ramp values).
+const PRIVATE_CONSTANT_BYTES: u64 = 4096;
+
 /// Where a program-scope constant, or a thread-local global, lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ConstGlobalForm {
@@ -1181,8 +1186,14 @@ impl Planner<'_> {
                 let closed = !u.merged && !u.escapes && !u.stored && !u.cross_compare && !shared;
                 // A type no typed object holds stays `Private`: selection refuses it, as before,
                 // which only sends a typed object past the room to the blob.
-                let private =
-                    closed && u.typed && self.fit(global.value_ty, room, m)? != Fit::OverRoom;
+                // A table indexed at run time and past PRIVATE_CONSTANT_BYTES goes to the blob (OneiOS rt 0010).
+                let big = u.indexed
+                    && !global.thread_local
+                    && self.layouts.alloc_size(global.value_ty).unwrap_or(0) > PRIVATE_CONSTANT_BYTES;
+                let private = closed
+                    && u.typed
+                    && !big
+                    && self.fit(global.value_ty, room, m)? != Fit::OverRoom;
                 let form = if private {
                     ConstGlobalForm::Private
                 } else if global.thread_local {
