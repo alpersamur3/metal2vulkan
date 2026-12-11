@@ -410,6 +410,10 @@ pub(crate) enum Own {
     Import {
         handle: crate::ImportHandle,
         memory_type: u32,
+        /// Whether this import took a non-coherent host-visible type and is mapped via
+        /// `vkMapMemory` so [`crate::coherence::Coherence`] flushes and invalidates it (unmapped
+        /// in [`free_own`] before `vkFreeMemory`).
+        vk_mapped: bool,
     },
     /// A dedicated allocation the consumer shares by a handle of `handle`'s kind ([`export`],
     /// [`export_surface`]), of `bytes`, its allocation size.
@@ -2435,6 +2439,32 @@ pub(crate) unsafe fn import(
         }));
     }
     let (id, allocation) = core.pool.own_numbers().map_err(undo)?;
+    if matches!(own, Own::Import { vk_mapped: true, .. }) {
+        // SAFETY: the allocation is host-visible, not yet mapped, and `len` is its whole size.
+        let mapped = match unsafe { device.map_memory(memory, 0, len, vk::MemoryMapFlags::empty()) }
+        {
+            Ok(ptr) => ptr,
+            Err(result) => {
+                return Err(undo(Error::Vulkan {
+                    call: "vkMapMemory",
+                    result,
+                }));
+            }
+        };
+        // Require the driver to map the imported host pages in-place at the caller's pointer
+        // rather than a separate bounce mapping so vkFlushMappedMemoryRanges /
+        // vkInvalidateMappedMemoryRanges cover accesses through the caller's pointer and any
+        // shared-page alias (e.g. a cross-process memfd mapping on PIPT caches).
+        if !mapping.is_some_and(|m| m.get().as_ptr().cast() == mapped) {
+            // SAFETY: `memory` was just mapped above and nothing uses it yet.
+            unsafe { device.unmap_memory(memory) };
+            return Err(undo(Error::Limit(Limit::ImportType {
+                handle: crate::ImportHandle::HostMemory,
+                offered: 1 << info.memory_type_index,
+                listed: 1 << info.memory_type_index,
+            })));
+        }
+    }
     let address = vk::BufferDeviceAddressInfo::default().buffer(buffer);
     // SAFETY: the buffer has device-address usage and is bound.
     let address = unsafe { device.get_buffer_device_address(&address) };
@@ -2922,6 +2952,10 @@ fn free_own(core: &Core, memory: &Memory, release: Option<Release>) {
     if matches!(memory.own, Some(Own::Surface { import: false, .. })) {
         core.counters.fall(Gauge::SurfaceBuffers);
         return;
+    }
+    if matches!(memory.own, Some(Own::Import { vk_mapped: true, .. })) {
+        // SAFETY: mapped for coherence in `import` and no GPU work uses the allocation.
+        unsafe { core.device.unmap_memory(memory.memory) };
     }
     // SAFETY: as above; nothing else is bound to the memory.
     unsafe { free(&core.device, memory.memory) };

@@ -13,7 +13,7 @@
 //! coherence, alone and several behind one buffer, with nothing imported, while host memory of
 //! the same length takes the host-memory rule's answer.
 
-use crate::import::host_type;
+use crate::import::{host_type, host_type_for};
 #[cfg(unix)]
 use crate::{ImportHandle, Limit};
 
@@ -267,6 +267,43 @@ fn host_memory_takes_the_first_coherent_listed_type_offered() {
     assert_eq!(host_type(0x01, 0xff, 0b1110), None);
     assert_eq!(host_type(0x08, 0x07, 0b1000), None);
     assert_eq!(host_type(0, 0xff, 0xff), None);
+}
+
+/// When coherence tracking is active (`allow_non_coherent`) and no coherent type is offered,
+/// host-memory selection falls back to a non-coherent host-visible type (preferring host-cached)
+/// with `vk_mapped = true`, while still preferring coherent types whenever available.
+#[test]
+fn host_memory_falls_back_to_non_coherent_when_coherence_is_active() {
+    // Mali-G715 layout: type 0 = DEV|HVIS|HCOH, type 1 = DEV|HVIS|HCACH (offered = 0b10, listed = 0b11).
+    let (coherent, host_visible, host_cached) = (0b01, 0b11, 0b10);
+    assert_eq!(
+        host_type_for(0b10, 0b11, coherent, host_visible, host_cached, false),
+        None
+    );
+    assert_eq!(
+        host_type_for(0b10, 0b11, coherent, host_visible, host_cached, true),
+        Some((1, true))
+    );
+    // When both coherent (type 0) and non-coherent cached (type 1) are offered, coherent wins.
+    assert_eq!(
+        host_type_for(0b11, 0b11, coherent, host_visible, host_cached, true),
+        Some((0, false))
+    );
+    // When both uncached non-coherent (type 1) and cached non-coherent (type 2) are offered, cached wins.
+    assert_eq!(
+        host_type_for(0b110, 0b111, 0b001, 0b111, 0b100, true),
+        Some((2, true))
+    );
+    // Falls back to uncached host-visible if no cached type is offered.
+    assert_eq!(
+        host_type_for(0b010, 0b111, 0b001, 0b111, 0b100, true),
+        Some((1, true))
+    );
+    // Never picks a non-host-visible type.
+    assert_eq!(
+        host_type_for(0b1000, 0b1111, 0b001, 0b111, 0b100, true),
+        None
+    );
 }
 
 #[cfg(any(m2v_gpu, m2v_cpu_icd))]
@@ -1226,10 +1263,8 @@ pub(crate) mod on_device {
             match unsafe { device.import_host_memory(pointer, len, release) } {
                 Ok((block, memory_type)) => {
                     let flags = memory.memory_types[memory_type as usize].property_flags;
-                    let wanted = vk::MemoryPropertyFlags::HOST_VISIBLE
-                        | vk::MemoryPropertyFlags::HOST_COHERENT;
                     assert!(
-                        flags.contains(wanted),
+                        flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
                         "{name}: type {memory_type}, flags {:#x}",
                         flags.as_raw()
                     );
@@ -1247,11 +1282,22 @@ pub(crate) mod on_device {
                     offered,
                     listed,
                 })) => {
-                    assert_eq!(host_type(offered, listed, coherent), None, "{name}");
+                    assert_eq!(
+                        crate::import::host_type_for(
+                            offered,
+                            listed,
+                            coherent,
+                            device.core().imports.host_visible,
+                            device.core().imports.host_cached,
+                            device.core().imports.non_coherent_host_import,
+                        ),
+                        None,
+                        "{name}"
+                    );
                     assert_eq!(counters.gauges(), before, "{name}: nothing imported");
                     println!(
                         "import_coherence: {name}: host memory refused by the host-memory rule: \
-                         the pointer's query offers {offered:#x}, none host-coherent through \
+                         the pointer's query offers {offered:#x}, none usable through \
                          the view"
                     );
                 }
@@ -1504,6 +1550,337 @@ pub(crate) mod on_device {
                 }
                 Err(other) => panic!("{name}: {other}"),
             }
+        });
+    }
+
+    /// Bidirectional cross-process coherence over a shared `memfd` imported with
+    /// `import_host_memory`: a forked child writes a pattern through its own mapping of the
+    /// `memfd`, the parent submits a GPU copy reading the imported buffer without touching its
+    /// own mapping first, then the parent fills the imported buffer on the GPU and the child
+    /// verifies the GPU-written bytes through its separate process mapping.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn every_device_keeps_host_import_coherent_across_processes() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        each_device("cross_proc_host_import", |name, _, device| {
+            let Some(&(_, alignment)) = device.core().imports.host.as_ref() else {
+                println!("cross_proc_host_import: {name}: imports no host memory; skipped");
+                return;
+            };
+            const BYTES: u64 = 1 << 20;
+            let len = BYTES.next_multiple_of(alignment);
+            // SAFETY: create an anonymous memfd and size it to `len` bytes.
+            let fd = unsafe {
+                let raw_fd = libc::syscall(
+                    libc::SYS_memfd_create,
+                    c"m2v-xproc".as_ptr(),
+                    libc::MFD_CLOEXEC,
+                ) as libc::c_int;
+                assert!(raw_fd >= 0, "{name}: memfd_create failed");
+                let fd = OwnedFd::from_raw_fd(raw_fd);
+                assert_eq!(libc::ftruncate(fd.as_raw_fd(), len as libc::off_t), 0);
+                fd
+            };
+            // SAFETY: `fd` is a valid memfd of `len` bytes.
+            let raw = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    fd.as_raw_fd(),
+                    0,
+                )
+            };
+            assert_ne!(raw, libc::MAP_FAILED, "{name}: mmap memfd");
+            let pointer = NonNull::new(raw.cast::<u8>()).expect("non-null mmap");
+            let (release, released) = releasing();
+            // SAFETY: `pointer` is a valid `len`-byte mapping kept until `release` runs.
+            let imported = unsafe { device.import_host_memory(pointer, len, release) };
+            let (block, memory_type) = match imported {
+                Ok(ok) => ok,
+                Err(Error::Limit(Limit::ImportType { .. }))
+                | Err(Error::Vulkan { .. }) => {
+                    println!("cross_proc_host_import: {name}: refused memfd host import; skipped");
+                    // SAFETY: `raw` is not imported.
+                    unsafe { libc::munmap(raw, len as usize) };
+                    return;
+                }
+                Err(other) => panic!("{name}: {other}"),
+            };
+            let buffer = device
+                .new_buffer(block.id, 0, len, None)
+                .expect("imported buffer");
+            let readback_block = device
+                .take_block(MemoryClass::Shared, len)
+                .expect("readback block");
+            let readback = device
+                .new_buffer(readback_block.id, 0, len, None)
+                .expect("readback buffer");
+            let queue = device.new_command_queue(4).expect("a queue");
+
+            let mut p2c = [0i32; 2];
+            let mut c2p = [0i32; 2];
+            // SAFETY: standard pipe creation.
+            assert_eq!(unsafe { libc::pipe(p2c.as_mut_ptr()) }, 0);
+            assert_eq!(unsafe { libc::pipe(c2p.as_mut_ptr()) }, 0);
+
+            const CHILD_BYTE: u8 = 0x5a;
+            const GPU_BYTE: u8 = 0xa7;
+
+            // SAFETY: single-threaded test fork; child only uses raw syscalls + mmap + _exit.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "{name}: fork failed");
+            if pid == 0 {
+                // SAFETY: child process closes unused pipe ends, maps its own view of `fd`,
+                // writes CHILD_BYTE, signals parent, waits for parent GPU fill (exiting cleanly
+                // on EOF if parent aborts), and verifies GPU_BYTE.
+                unsafe {
+                    libc::close(p2c[1]);
+                    libc::close(c2p[0]);
+                    let child_map = libc::mmap(
+                        std::ptr::null_mut(),
+                        len as usize,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_SHARED,
+                        fd.as_raw_fd(),
+                        0,
+                    );
+                    if child_map == libc::MAP_FAILED {
+                        libc::close(p2c[0]);
+                        libc::close(c2p[1]);
+                        libc::_exit(2);
+                    }
+                    std::ptr::write_bytes(child_map.cast::<u8>(), CHILD_BYTE, len as usize);
+                    let ready = 1u8;
+                    if libc::write(c2p[1], (&ready as *const u8).cast(), 1) == 1 {
+                        let mut go = 0u8;
+                        if libc::read(p2c[0], (&mut go as *mut u8).cast(), 1) == 1 {
+                            let slice =
+                                std::slice::from_raw_parts(child_map.cast::<u8>(), len as usize);
+                            let mismatches = slice.iter().filter(|&&b| b != GPU_BYTE).count() as u64;
+                            let _ = libc::write(
+                                c2p[1],
+                                (&mismatches as *const u64).cast(),
+                                std::mem::size_of::<u64>(),
+                            );
+                        }
+                    }
+                    libc::munmap(child_map, len as usize);
+                    libc::close(p2c[0]);
+                    libc::close(c2p[1]);
+                    libc::_exit(0);
+                }
+            }
+
+            // Owns the parent pipe ends and always closes them (unblocking the child on EOF)
+            // and reaps the child, even if an assertion panics mid-test.
+            struct ChildGuard {
+                pid: libc::pid_t,
+                p2c_write: Option<OwnedFd>,
+                c2p_read: Option<OwnedFd>,
+                reaped: bool,
+            }
+            impl ChildGuard {
+                fn wait_checked(mut self, name: &str) {
+                    self.p2c_write.take();
+                    self.c2p_read.take();
+                    let mut status = 0i32;
+                    // SAFETY: `self.pid` is a live child not yet reaped.
+                    let waited = unsafe { libc::waitpid(self.pid, &mut status, 0) };
+                    self.reaped = true;
+                    assert_eq!(waited, self.pid, "{name}: waitpid failed");
+                    assert_eq!(status, 0, "{name}: child exit status {status}");
+                }
+            }
+            impl Drop for ChildGuard {
+                fn drop(&mut self) {
+                    self.p2c_write.take();
+                    self.c2p_read.take();
+                    if !self.reaped {
+                        let mut status = 0i32;
+                        // SAFETY: closing `p2c_write` delivers EOF to the child so waitpid finishes.
+                        unsafe {
+                            libc::waitpid(self.pid, &mut status, 0);
+                        }
+                        self.reaped = true;
+                    }
+                }
+            }
+
+            // SAFETY: parent closes unused child ends and takes ownership of parent pipe ends.
+            let child = unsafe {
+                libc::close(p2c[0]);
+                libc::close(c2p[1]);
+                ChildGuard {
+                    pid,
+                    p2c_write: Some(OwnedFd::from_raw_fd(p2c[1])),
+                    c2p_read: Some(OwnedFd::from_raw_fd(c2p[0])),
+                    reaped: false,
+                }
+            };
+
+            let mut ready = 0u8;
+            // SAFETY: `c2p_read` is open and owned by `child`.
+            assert_eq!(
+                unsafe {
+                    libc::read(
+                        child.c2p_read.as_ref().expect("c2p").as_raw_fd(),
+                        (&mut ready as *mut u8).cast(),
+                        1,
+                    )
+                },
+                1
+            );
+
+            // Direction 1: child CPU write -> GPU blit read of imported buffer (parent has not
+            // touched its own mapping of `fd`).
+            let cb = queue.command_buffer().expect("cb");
+            let mut blit = cb.blit_command_encoder().expect("blit");
+            blit.copy_from_buffer_to_buffer(&buffer, 0, &readback, 0, len)
+                .expect("copy");
+            blit.end_encoding();
+            cb.commit().expect("commit");
+            finished(name, &cb);
+            let out = readback.contents().expect("readback mapped");
+            // SAFETY: GPU completed; readback holds `len` bytes.
+            let got = unsafe { std::slice::from_raw_parts(out.as_ptr(), len as usize) };
+            let read_mismatches = got.iter().filter(|&&b| b != CHILD_BYTE).count();
+            assert_eq!(
+                read_mismatches, 0,
+                "{name}: type {memory_type}: GPU saw {read_mismatches} stale bytes from child memfd"
+            );
+
+            // Direction 2: GPU fill of imported buffer -> child CPU read via separate mapping.
+            let cb = queue.command_buffer().expect("cb");
+            let mut blit = cb.blit_command_encoder().expect("blit");
+            blit.fill_buffer(&buffer, 0..len, GPU_BYTE).expect("fill");
+            blit.end_encoding();
+            cb.commit().expect("commit");
+            finished(name, &cb);
+
+            let mut child_mismatches = u64::MAX;
+            // SAFETY: signal child and read mismatch count through owned pipe descriptors.
+            unsafe {
+                let go = 1u8;
+                assert_eq!(
+                    libc::write(
+                        child.p2c_write.as_ref().expect("p2c").as_raw_fd(),
+                        (&go as *const u8).cast(),
+                        1,
+                    ),
+                    1
+                );
+                assert_eq!(
+                    libc::read(
+                        child.c2p_read.as_ref().expect("c2p").as_raw_fd(),
+                        (&mut child_mismatches as *mut u64).cast(),
+                        std::mem::size_of::<u64>()
+                    ),
+                    std::mem::size_of::<u64>() as isize
+                );
+            }
+            child.wait_checked(name);
+            // SAFETY: GPU completed; parent mapping holds `len` bytes.
+            let parent_slice = unsafe { std::slice::from_raw_parts(pointer.as_ptr(), len as usize) };
+            let parent_mismatches = parent_slice.iter().filter(|&&b| b != GPU_BYTE).count();
+            assert_eq!(
+                (child_mismatches, parent_mismatches),
+                (0, 0),
+                "{name}: type {memory_type}: stale bytes after GPU fill (child={child_mismatches}, parent={parent_mismatches})"
+            );
+            println!(
+                "cross_proc_host_import: {name}: type {memory_type} (non_coherent_import={}): \
+                 {len} bytes bidirectional cross-process memfd 0 mismatches",
+                block.is_non_coherent_import()
+            );
+
+            drop((queue, readback, readback_block, buffer, block));
+            wait_until(&device, "the release", || released.load(Ordering::SeqCst));
+            // SAFETY: `release` ran, so the import is freed.
+            unsafe { libc::munmap(raw, len as usize) };
+        });
+    }
+
+    /// Declaring a non-coherent host-pointer import solely via `use_heap` (the path used for
+    /// escaped GPU-address-only buffers) flushes it before submission and settles (flushes +
+    /// invalidates) it on completion with zero coherence failures.
+    #[test]
+    fn every_device_flushes_and_settles_a_non_coherent_host_import_named_by_use_heap() {
+        each_device("import_use_heap", |name, _, device| {
+            let Some(&(_, alignment)) = device.core().imports.host.as_ref() else {
+                println!("import_use_heap: {name}: imports no host memory; skipped");
+                return;
+            };
+            const BYTES: u64 = 64 << 10;
+            let len = BYTES.next_multiple_of(alignment);
+            let (pointer, mapping) = host_memory(len, alignment);
+            let (release, released) = releasing();
+            // SAFETY: `pointer` stays mapped until `release` runs.
+            let imported = unsafe { device.import_host_memory(pointer, len, release) };
+            let (block, memory_type) = match imported {
+                Ok(ok) => ok,
+                Err(Error::Limit(Limit::ImportType { .. })) => {
+                    println!("import_use_heap: {name}: host import refused; skipped");
+                    free(mapping);
+                    return;
+                }
+                Err(other) => panic!("{name}: {other}"),
+            };
+            let non_coherent = block.is_non_coherent_import();
+            let private_block = device
+                .take_block(MemoryClass::Private, 64)
+                .expect("private block");
+            let private_buf = device
+                .new_buffer(private_block.id, 0, 64, None)
+                .expect("private buffer");
+            let queue = device.new_command_queue(4).expect("a queue");
+            let counters = device.counters();
+            let before = counters.metrics();
+            let cb = queue.command_buffer().expect("cb");
+            let mut enc = cb
+                .compute_command_encoder(crate::DispatchType::Serial)
+                .expect("compute encoder");
+            enc.use_heap(block.id).expect("use_heap on imported block");
+            enc.end_encoding();
+            // Record a Private-only fill so the command buffer is non-empty and actually submits
+            // to the GPU while `use_heap` remains the sole declaration of the imported block.
+            let mut blit = cb.blit_command_encoder().expect("blit encoder");
+            blit.fill_buffer(&private_buf, 0..64, 0x33)
+                .expect("private fill");
+            blit.end_encoding();
+            cb.commit().expect("commit");
+            finished(name, &cb);
+            let after = counters.metrics();
+            let reach_flushed = after.shared_reach_flushed_bytes - before.shared_reach_flushed_bytes;
+            let retire_flushed =
+                after.shared_retire_flushed_bytes - before.shared_retire_flushed_bytes;
+            let invalidated = after.shared_invalidated_bytes - before.shared_invalidated_bytes;
+            let failures = after.shared_coherence_failures - before.shared_coherence_failures;
+            assert_eq!(failures, 0, "{name}: zero coherence failures");
+            if non_coherent {
+                assert!(
+                    reach_flushed >= len,
+                    "{name}: type {memory_type}: expected submission reach flush >= {len}, got {reach_flushed}"
+                );
+                assert!(
+                    retire_flushed >= len && invalidated >= len,
+                    "{name}: type {memory_type}: expected retirement settle flush/invalidate >= {len}, got flush={retire_flushed}, invalidate={invalidated}"
+                );
+            } else {
+                assert_eq!(
+                    (reach_flushed, retire_flushed, invalidated),
+                    (0, 0, 0),
+                    "{name}: coherent import needs no flush/invalidate"
+                );
+            }
+            println!(
+                "import_use_heap: {name}: type {memory_type} (non_coherent={non_coherent}): \
+                 reach_flushed {reach_flushed}, retire_flushed {retire_flushed}, invalidated {invalidated}"
+            );
+            drop((queue, private_buf, private_block, block));
+            wait_until(&device, "the release", || released.load(Ordering::SeqCst));
+            free(mapping);
         });
     }
 }

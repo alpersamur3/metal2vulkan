@@ -317,6 +317,47 @@ mod on_device {
     /// `OverCause::HostMemoryRestore`. Two reads by a blit, each in a command buffer of its own:
     /// in place, neither copies; copied, each copies the texels' bytes in once and nothing back,
     /// under `OverCause::HostMemory`. The texture counts in
+    /// Whether `device`'s external image query offers a 2D linear image of `format` for host
+    /// memory's handle (`VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT`), importable
+    /// without a dedicated allocation.
+    fn host_linear_importable(device: &crate::Device, format: ash::vk::Format) -> bool {
+        use ash::vk;
+        let core = device.core();
+        let handle = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let mut external =
+            vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle);
+        let linear = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(format)
+            .ty(vk::ImageType::TYPE_2D)
+            .tiling(vk::ImageTiling::LINEAR)
+            .usage(
+                vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST,
+            )
+            .push_next(&mut external);
+        let mut answer = vk::ExternalImageFormatProperties::default();
+        let mut properties = vk::ImageFormatProperties2::default().push_next(&mut answer);
+        // SAFETY: the physical device is the instance's, which is Vulkan 1.3, and the device
+        // enabled external host memory (the caller checked `device.core().imports.host`).
+        let ok = unsafe {
+            (core.instance.vk()).get_physical_device_image_format_properties2(
+                core.physical,
+                &linear,
+                &mut properties,
+            )
+        }
+        .is_ok();
+        if !ok {
+            return false;
+        }
+        let memory = answer.external_memory_properties;
+        let features = memory.external_memory_features;
+        features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+            && !features.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY)
+            && memory.compatible_handle_types.contains(handle)
+    }
+
     /// `Metrics::textures_in_place_over_imports` where it is in place alone.
     #[test]
     fn each_device_takes_a_texture_over_host_memory_in_place_by_its_device_type() {
@@ -326,6 +367,11 @@ mod on_device {
                 return;
             };
             let unified = device.has_unified_memory();
+            let offers = host_linear_importable(&device, ash::vk::Format::R8G8B8A8_UNORM);
+            if cfg!(m2v_cpu_icd) {
+                assert!(offers, "{name}: lavapipe offers the linear image");
+            }
+            let expect_in_place = unified && offers;
             let answer = (device.minimum_linear_texture_alignment(PixelFormat::RGBA8Unorm))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             let pitch = ROW.next_multiple_of(answer);
@@ -373,18 +419,22 @@ mod on_device {
                 ));
             }
             println!(
-                "host_by_type: {name}: unified memory {unified}: in place {in_place}; \
-                 textures_in_place_over_imports +{counted}; restore copies at the make \
-                 {restored}; per read, host-memory copies (count, bytes), restore copies and all \
-                 copies: {reads:?}"
+                "host_by_type: {name}: unified memory {unified}, offers linear host image {offers}: \
+                 in place {in_place}; textures_in_place_over_imports +{counted}; restore copies at \
+                 the make {restored}; per read, host-memory copies (count, bytes), restore copies \
+                 and all copies: {reads:?}"
             );
             assert_eq!(
                 (in_place, counted, restored),
-                (unified, u64::from(unified), 2 * u64::from(unified)),
-                "{name}: unified memory {unified}: in place, counted and restored so"
+                (
+                    expect_in_place,
+                    u64::from(expect_in_place),
+                    2 * u64::from(expect_in_place)
+                ),
+                "{name}: unified memory {unified}, offers {offers}: in place, counted and restored so"
             );
             // Host memory's copies, the restore pair's and all.
-            let want = match unified {
+            let want = match expect_in_place {
                 // The restore pair at the make, nothing at a use.
                 true => [(0, 0, 0), (0, 0, 0)],
                 // The copy in at each use, its texels' bytes, and none back.
@@ -396,9 +446,9 @@ mod on_device {
                 assert_eq!(
                     (*count, *restores, *all),
                     want,
-                    "{name}: unified memory {unified}: read {round}'s copies"
+                    "{name}: unified memory {unified}, offers {offers}: read {round}'s copies"
                 );
-                if !unified {
+                if !expect_in_place {
                     assert_eq!(*bytes, out_len, "{name}: read {round} copies its texels");
                 }
             }
@@ -429,6 +479,11 @@ mod on_device {
                 return;
             };
             let unified = device.has_unified_memory();
+            let offers = host_linear_importable(&device, ash::vk::Format::R8G8B8A8_UNORM);
+            if cfg!(m2v_cpu_icd) {
+                assert!(offers, "{name}: lavapipe offers the linear image");
+            }
+            let expect_in_place = unified && offers;
             let answer = (device.minimum_linear_texture_alignment(PixelFormat::RGBA8Unorm))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             let pitch = ROW.next_multiple_of(answer);
@@ -478,7 +533,7 @@ mod on_device {
                     false => buffer.new_texture(&d, Some(index), 0, pitch),
                     true => buffer.new_texture_in_place(&d, Some(index), 0, pitch),
                 };
-                if in_place_alone && !unified {
+                if in_place_alone && !expect_in_place {
                     let refused = make(index).err();
                     assert!(
                         matches!(
@@ -487,7 +542,7 @@ mod on_device {
                                 cause: OverCause::HostMemory
                             }))
                         ),
-                        "{name}: {call} off unified memory: {refused:?}"
+                        "{name}: {call} when not in place: {refused:?}"
                     );
                     index += 1;
                     continue;
@@ -500,8 +555,8 @@ mod on_device {
                 let made = counters.metrics();
                 let in_place = texture.copied_over().is_none();
                 assert_eq!(
-                    in_place, unified,
-                    "{name}: {call}: in place on unified memory"
+                    in_place, expect_in_place,
+                    "{name}: {call}: in place when unified ({unified}) and offered ({offers})"
                 );
                 assert_eq!(
                     restore_pair(&before, &made).0,
@@ -813,6 +868,11 @@ mod on_device {
                 return;
             };
             let unified = device.has_unified_memory();
+            let offers = host_linear_importable(&device, ash::vk::Format::B8G8R8A8_UNORM);
+            if cfg!(m2v_cpu_icd) {
+                assert!(offers, "{name}: lavapipe offers the linear image");
+            }
+            let expect_in_place = unified && offers;
             let counters = device.counters();
             let first = IndexClass::Texture.range().start;
             (device.grant_indices(IndexClass::Texture, first, 48)).expect("a grant");
@@ -866,14 +926,14 @@ mod on_device {
                 (made, stamped, held, lost(base, stamped), kept)
             };
 
-            if !unified {
+            if !expect_in_place {
                 let mut fence = Gate::new(&gate, None);
                 let (made, stamped, _, lost, kept) = under_writer(index, Some(&mut fence));
                 index += 1;
                 let texture = made.unwrap_or_else(|error| panic!("{name}: a fenced make: {error}"));
                 assert!(
                     texture.copied_over().is_some(),
-                    "{name}: off unified memory, the counted copy"
+                    "{name}: when not in place, the counted copy"
                 );
                 assert_eq!(
                     (fence.befores, fence.afters, lost),
@@ -896,14 +956,17 @@ mod on_device {
                             cause: OverCause::HostMemory
                         }))
                     ),
-                    "{name}: in place alone off unified memory: {refused:?}"
+                    "{name}: in place alone when not in place: {refused:?}"
                 );
                 assert_eq!(
                     (fence.befores, fence.afters),
                     (0, 0),
                     "{name}: a refusal as not in place calls no fence"
                 );
-                println!("host_fence: {name}: unified memory false: the counted copy, no fence");
+                println!(
+                    "host_fence: {name}: unified memory {unified}, offers linear host image \
+                     {offers}: the counted copy, no fence"
+                );
                 drop(buffer);
                 drop(import);
                 wait_until(&device, "the release", || released.load(Ordering::SeqCst));

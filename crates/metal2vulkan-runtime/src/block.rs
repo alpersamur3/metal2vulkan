@@ -59,6 +59,21 @@ impl Block {
         Block { claim }
     }
 
+    /// Whether this block is a non-coherent host-pointer import mapped for `Coherence` cache
+    /// maintenance (`Own::Import { vk_mapped: true, .. }`): consumers that expose its GPU address
+    /// without binding it must declare the block (e.g. via `use_heap`) on commits that may reach
+    /// it.
+    pub fn is_non_coherent_import(&self) -> bool {
+        self.claim.block().is_some_and(|block| {
+            matches!(
+                block.memory.own,
+                Some(crate::memory::Own::Import {
+                    vk_mapped: true, ..
+                })
+            )
+        })
+    }
+
     /// Whether the block is of `core`'s device.
     pub(crate) fn is_of(&self, core: &Arc<Core>) -> bool {
         Weak::as_ptr(&self.claim.core) == Arc::as_ptr(core)

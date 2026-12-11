@@ -666,12 +666,12 @@ pub(crate) trait BufferObject {
         self.object().contents.map(Mapping::get)
     }
 
-    /// The bytes commands reach in it where they are Shared memory the runtime maps, widened to
-    /// whole atoms of `atom` bytes: what the flushes and invalidates of Shared memory name
-    /// (`crate::coherence`). `None` in Private memory, an import or an export, and for a Managed
-    /// buffer with a device copy, whose commands reach the copy: only its copy-ins and its
-    /// synchronize touch the block of its bytes, and each flushes or invalidates its own bytes
-    /// there.
+    /// The bytes commands reach in it where they are Shared memory the runtime maps (a pool block
+    /// or a non-coherent host-pointer import), widened to whole atoms of `atom` bytes: what the
+    /// flushes and invalidates of Shared memory name (`crate::coherence`). `None` in Private
+    /// memory, a coherent import or an export, and for a Managed buffer with a device copy, whose
+    /// commands reach the copy: only its copy-ins and its synchronize touch the block of its
+    /// bytes, and each flushes or invalidates its own bytes there.
     fn shared_range(&self, atom: u64) -> Option<crate::coherence::Range> {
         self.shared_span(0, u64::MAX, atom)
     }
