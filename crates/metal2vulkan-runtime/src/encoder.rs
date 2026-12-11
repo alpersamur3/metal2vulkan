@@ -9,7 +9,8 @@ use crate::command::{Building, CommandBuffer, Owed};
 use crate::counters::{Gauge, Metric};
 use crate::device::Core;
 use crate::error::{
-    ChromaPairsGap, Error, Gap, Limit, PartialThreadgroupsSite, Refusal, StageInKind, TwoPlaneGap,
+    ChromaPairsGap, Error, Gap, Limit, PartialThreadgroupsSite, Refusal, StageInKind,
+    StorageElementCase, TwoPlaneGap,
 };
 use crate::fence::Fence;
 use crate::floor;
@@ -1309,6 +1310,9 @@ impl ComputeCommandEncoder {
             // sRGB texture's UNORM twin, which its sRGB variant encodes; with the first's gap,
             // where the state has no variant.
             let mut srgb = 0u128;
+            // Those bound to a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin, which its variant
+            // swaps red and blue for (`LoweringInputs::bgra_storage`).
+            let mut bgra = 0u128;
             let mut first = None;
             let element = |slot, gap: StorageGap| {
                 Error::Unsupported(Gap::StorageElement {
@@ -1324,8 +1328,32 @@ impl ComputeCommandEncoder {
                 // Its format's own answers, for the writes and reads declared without a format.
                 let formatless = interface.formatless.contains(&slot);
                 let unstored = match self.textures.get(slot as usize) {
+                    // A `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin, which the variant reads and
+                    // writes with red and blue exchanged: a read through it is the texture's
+                    // texel too, as the exchange is its own inverse.
+                    // A read through it, where the twin's format does not read without a format,
+                    // is refused as such a read of its own format is.
+                    Some(Some(texture))
+                        if stored && texture.swaps() && read && !texture.swap_reads() =>
+                    {
+                        Some(StorageGap {
+                            pixel_format: texture.descriptor().pixel_format,
+                            case: StorageElementCase::ReadWithoutFormat,
+                            backing: texture.backing(),
+                        })
+                    }
+                    Some(Some(texture)) if stored && texture.swaps() => {
+                        bgra |= 1 << slot;
+                        first = first.or(texture
+                            .storage_gap(access.writes(), read)
+                            .map(|gap| (slot, gap)));
+                        None
+                    }
                     Some(Some(texture)) if access.writes() && !read && texture.encodes() => {
-                        srgb |= 1 << slot;
+                        match texture.swaps() {
+                            true => bgra |= 1 << slot,
+                            false => srgb |= 1 << slot,
+                        }
                         first = first.or(texture.storage_gap(true, false).map(|gap| (slot, gap)));
                         None
                     }
@@ -1361,7 +1389,8 @@ impl ComputeCommandEncoder {
             self.facts.variant = match (first, words, chroma.any()) {
                 (None, 0, false) => None,
                 (first, words, _) => {
-                    match state.variant(first.map_or(0, |_| srgb), words, chroma) {
+                    let twins = first.map_or([0, 0], |_| [srgb, bgra]);
+                    match state.variant(twins, words, chroma) {
                         Some(variant) => {
                             let variant = variant?;
                             check_alignments(
@@ -1403,9 +1432,14 @@ impl ComputeCommandEncoder {
                 }));
             }
             // The run of level elements of each texture the kernel writes or reads at a level
-            // other than the constant 0, which its push names.
+            // other than the constant 0, which its push names: the variant's, where one runs, as
+            // its slots of a `BGRA8Unorm` texture's twin reach the twin through a run.
             let mut levels = false;
-            for field in &interface.fields {
+            let variant = self.facts.variant.clone();
+            let fields = variant
+                .as_deref()
+                .map_or(&interface.fields, |v| &v.whole.interface.fields);
+            for field in fields {
                 match field.value {
                     FieldValue::TextureLevelBase(slot) => {
                         if let Some(Some(texture)) = self.textures.get(slot as usize) {

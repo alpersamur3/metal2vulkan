@@ -1701,8 +1701,12 @@ impl Device {
             for width in WIDTHS {
                 let mut d = TextureDescriptor::new(TextureType::Type2D, pixel_format, width, 3);
                 d.usage = usage;
-                let (shape, plan) = match self.prepare(&d) {
-                    Ok((shape, plan, _)) => (shape, plan),
+                // Planned as a texture over a buffer is (`over_plan`): without the twin.
+                let planned = own_checks(&d).and_then(|(shape, usage)| {
+                    Ok((shape, plan_with(self.core(), &d, usage, &shape, false)?))
+                });
+                let (shape, plan) = match planned {
+                    Ok((shape, plan)) => (shape, plan),
                     Err(error) if usage == read => return Err(error),
                     Err(_) => break,
                 };
@@ -1729,7 +1733,8 @@ impl Device {
     /// where it makes none.
     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
     pub(crate) fn linear_memory_alignment(&self, d: &TextureDescriptor) -> Option<u64> {
-        let (shape, plan, _) = self.prepare(d).ok()?;
+        let (shape, usage) = own_checks(d).ok()?;
+        let plan = plan_with(self.core(), d, usage, &shape, false).ok()?;
         linear_layout(self.core(), d, &shape, &plan).map(|(_, _, align)| align)
     }
 
@@ -1737,7 +1742,8 @@ impl Device {
     /// advertises for its subresource (`VkSubresourceLayout::size`), `None` where it makes none.
     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
     pub(crate) fn linear_subresource_size(&self, d: &TextureDescriptor) -> Option<u64> {
-        let (shape, plan, _) = self.prepare(d).ok()?;
+        let (shape, usage) = own_checks(d).ok()?;
+        let plan = plan_with(self.core(), d, usage, &shape, false).ok()?;
         linear_layout(self.core(), d, &shape, &plan).map(|(_, size, _)| size)
     }
 
@@ -2064,7 +2070,11 @@ impl Device {
                         &core.device,
                         &core.counters,
                         index,
-                        (sampled, storage, None),
+                        (
+                            sampled,
+                            own_storage(d.pixel_format, plan.twin, storage),
+                            None,
+                        ),
                         None,
                     )
                 }?;
@@ -2119,8 +2129,9 @@ impl Device {
         offset: u64,
         bytes_per_row: u64,
     ) -> Result<Option<OverCause>, Error> {
-        let (shape, mut plan, usage) = self.prepare(d)?;
+        let (shape, plan, usage) = self.prepare(d)?;
         let core = self.core();
+        let mut plan = over_plan(core, d, usage, &shape, plan)?;
         let laid = match check_over(core, d, &shape, &mut plan, buffer, offset, bytes_per_row)? {
             Ok(laid) => laid,
             Err(cause) => return Ok(Some(cause)),
@@ -2174,6 +2185,10 @@ impl Device {
     ) -> Result<Texture, Error> {
         let d = *descriptor;
         let (shape, mut plan, usage) = self.prepare(&d)?;
+        // Over a buffer, a `BGRA8Unorm` texture is planned without its twin (`over_plan`).
+        if let Source::Over(..) = source {
+            plan = over_plan(self.core(), &d, usage, &shape, plan)?;
+        }
         let index = match reach {
             Reach::Index(index) if reached(d.pixel_format, usage) != index.is_some() => {
                 return Err(Error::Refused(Refusal::TextureIndex { index }));
@@ -2538,7 +2553,11 @@ impl Device {
                         &core.device,
                         &core.counters,
                         index,
-                        (element, storage, plane),
+                        (
+                            element,
+                            own_storage(d.pixel_format, plan.twin, storage),
+                            plane,
+                        ),
                         looped,
                     )
                 }?;
@@ -3694,10 +3713,23 @@ fn plan(
     usage: TextureUsage,
     shape: &Shape,
 ) -> Result<Plan, Error> {
-    match planned(core, d, usage, shape, true) {
+    plan_with(core, d, usage, shape, true)
+}
+
+/// [`plan`]'s plan, where `bgra` lets a `BGRA8Unorm` texture take its `R8G8B8A8_UNORM` twin
+/// ([`bgra_twin`]): listed in its extended attempt, and its storage view's format. Without it the
+/// plan is the one a device with no such twin makes.
+fn plan_with(
+    core: &Core,
+    d: &TextureDescriptor,
+    usage: TextureUsage,
+    shape: &Shape,
+    bgra: bool,
+) -> Result<Plan, Error> {
+    match planned(core, d, usage, shape, true, bgra) {
         Ok(plan) if !plan.extended => Ok(plan),
         extended => {
-            let plain = planned(core, d, usage, shape, false)?;
+            let plain = planned(core, d, usage, shape, false, bgra)?;
             Ok(match extended {
                 Ok(extended) if extended.keeps(&plain) => extended,
                 _ => plain,
@@ -3713,6 +3745,7 @@ fn planned(
     usage: TextureUsage,
     shape: &Shape,
     extend: bool,
+    bgra: bool,
 ) -> Result<Plan, Error> {
     let mut plan = form(core, d, usage)?;
     let pf = d.pixel_format;
@@ -3733,7 +3766,24 @@ fn planned(
         return Err(gap(TextureFormatCause::SecondPlane));
     }
     let profile = core.translator.profile();
-    let (mut view_formats, stored) = view_formats(profile, pf, usage, &plan);
+    let (mut view_formats, mut stored) = view_formats(profile, pf, usage, &plan);
+    // A `BGRA8Unorm` texture shaders write, on a device that stores no `B8G8R8A8_UNORM`, lists its
+    // `R8G8B8A8_UNORM` twin ([`bgra_twin`]), whose views its slots' runs hold: in the extended
+    // attempt alone, so that the plain one, where the device refuses the extended image, lists
+    // what it listed without the twin and makes the texture as before.
+    let written = usage.contains(TextureUsage::SHADER_WRITE) && !multisampled(d.texture_type);
+    if let Some(twin) = (bgra && extend && written && !plan.storage)
+        .then(|| bgra_twin(profile, pf, usage))
+        .flatten()
+    {
+        if view_formats.is_empty() {
+            view_formats.push(plan.format);
+        }
+        if !view_formats.contains(&twin) {
+            view_formats.push(twin);
+        }
+        stored = true;
+    }
     // A texture that renders through its word is an image of the word's format that lists its
     // own (`Plan::attachment_word`).
     if let Some(word) = plan.attachment_word {
@@ -3753,7 +3803,11 @@ fn planned(
         && !multisampled(d.texture_type);
     if plan.extended {
         plan.usage |= vk::ImageUsageFlags::STORAGE;
-        plan.twin = srgb_twin(profile, pf, usage).filter(|twin| plan.view_formats.contains(twin));
+        // Without `bgra`, a `BGRA8Unorm` texture takes no twin even where `PixelFormatView`
+        // already lists `R8G8B8A8_UNORM`.
+        plan.twin = (storage_twin(profile, pf, usage))
+            .filter(|_| bgra || pf != PixelFormat::BGRA8Unorm)
+            .filter(|twin| plan.view_formats.contains(twin));
     }
     // A square 2D array of six slices or more is made cube-compatible where the device's image
     // format query takes the flag (`Plan::cube`).
@@ -4005,6 +4059,85 @@ fn srgb_twin(
     let twin = formats::srgb_raw_twin(pf)?;
     let mapping = formats::vk_format(twin, &formats::texture_usages(twin, usage), profile).ok()?;
     stores(profile, &mapping).then(|| mapping.format.into())
+}
+
+/// The format of the storage view of a `BGRA8Unorm` texture of `usage` made for shader writes on a
+/// device that stores no `B8G8R8A8_UNORM` ([`stores`]; PowerVR's C-Series driver lists no
+/// `STORAGE_IMAGE` for it, which Vulkan does not require) and stores `R8G8B8A8_UNORM`: that one,
+/// of the same size class. A function reads and writes it with red and blue exchanged
+/// (`LoweringInputs::bgra_storage`, `StorageImageClass::SwizzleBgra`).
+///
+/// Only a kernel's direct slot reaches the twin, through the texture's run of level elements
+/// ([`TextureObject::hold_levels`]), which no resource ID reaches: the texture's own storage
+/// element stays null ([`own_storage`]), so an argument buffer or a resource ID finds it as it
+/// does where the device has no twin.
+fn bgra_twin(
+    profile: &metal2vulkan::device::DeviceProfile,
+    pf: PixelFormat,
+    usage: TextureUsage,
+) -> Option<vk::Format> {
+    if pf != PixelFormat::BGRA8Unorm {
+        return None;
+    }
+    let own = formats::vk_format(pf, &formats::texture_usages(pf, usage), profile).ok()?;
+    if stores(profile, &own) {
+        return None;
+    }
+    let rgba = PixelFormat::RGBA8Unorm;
+    let mapping = formats::vk_format(rgba, &formats::texture_usages(rgba, usage), profile).ok()?;
+    stores(profile, &mapping).then(|| mapping.format.into())
+}
+
+/// The plan of a texture of `d` over a buffer: `plan` but, where it lists a `BGRA8Unorm`
+/// texture's `R8G8B8A8_UNORM` twin, the plan without it. The twin's optimal storage would keep
+/// the texture from lying in place in the buffer's bytes, where its linear image does without it
+/// (`check_over`), so such a texture is made as where the device has no twin: with no storage
+/// element.
+fn over_plan(
+    core: &Core,
+    d: &TextureDescriptor,
+    usage: TextureUsage,
+    shape: &Shape,
+    plan: Plan,
+) -> Result<Plan, Error> {
+    match plan.twin.is_some() && d.pixel_format == PixelFormat::BGRA8Unorm {
+        true => plan_with(core, d, usage, shape, false),
+        false => Ok(plan),
+    }
+}
+
+/// The storage view a texture of `pf` publishes at its own index of the storage-texture array:
+/// `storage`, but none for a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin (`twin`, [`bgra_twin`]),
+/// whose view only the slots of a kernel's variant reach, through a run of level elements.
+fn own_storage(
+    pf: PixelFormat,
+    twin: Option<vk::Format>,
+    storage: Option<vk::ImageView>,
+) -> Option<vk::ImageView> {
+    storage.filter(|_| !(pf == PixelFormat::BGRA8Unorm && twin.is_some()))
+}
+
+/// Whether the `R8G8B8A8_UNORM` twin of a `BGRA8Unorm` texture of `usage` ([`bgra_twin`]) reads
+/// without a format: its `VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT`, as the texture's
+/// own `storage_reads` is for its own format. A kernel's read through the twin is declared without
+/// a format (`StorageImageClass::SwizzleBgra`), outside Vulkan's valid usage on a format without
+/// the bit (`VUID-vkCmdDispatch-OpTypeImage-07028`).
+fn bgra_twin_reads(profile: &metal2vulkan::device::DeviceProfile, usage: TextureUsage) -> bool {
+    let rgba = PixelFormat::RGBA8Unorm;
+    formats::vk_format(rgba, &formats::texture_usages(rgba, usage), profile).is_ok_and(|mapping| {
+        profile.supports_format(mapping.format, FormatUsage::StorageImageReadWithoutFormat)
+    })
+}
+
+/// The format of the storage view of a texture of `pf` and `usage` made for shader writes whose own
+/// format has none: an 8-bit sRGB texture's UNORM twin ([`srgb_twin`]), or a `BGRA8Unorm`
+/// texture's `R8G8B8A8_UNORM` one ([`bgra_twin`]).
+fn storage_twin(
+    profile: &metal2vulkan::device::DeviceProfile,
+    pf: PixelFormat,
+    usage: TextureUsage,
+) -> Option<vk::Format> {
+    srgb_twin(profile, pf, usage).or_else(|| bgra_twin(profile, pf, usage))
 }
 
 /// Whether textures of `texture_type` are multisampled, which Metal's shaders only read (the
@@ -6104,9 +6237,15 @@ impl Texture {
         // and takes the storage usage (`Plan`'s `twin`).
         let profile = inner.core.translator.profile();
         let written = usage.contains(TextureUsage::SHADER_WRITE) && !multisampled(d.texture_type);
+        // A `BGRA8Unorm` view's is its `R8G8B8A8_UNORM` twin's only where its texture took the
+        // twin (`plan_with`): not over a buffer, nor of a texture of another format.
         let twin = (written
-            .then(|| srgb_twin(profile, d.pixel_format, usage))
+            .then(|| storage_twin(profile, d.pixel_format, usage))
             .flatten())
+        .filter(|_| {
+            d.pixel_format != PixelFormat::BGRA8Unorm
+                || (root.descriptor.pixel_format == PixelFormat::BGRA8Unorm && root.twin.is_some())
+        })
         .filter(|twin| image.view_formats.contains(twin))
         .filter(|_| image.usage.contains(vk::ImageUsageFlags::STORAGE));
         if !usable.contains(vk::ImageUsageFlags::SAMPLED) {
@@ -6217,7 +6356,11 @@ impl Texture {
                         &core.device,
                         &core.counters,
                         index,
-                        (element, storage, plane_element),
+                        (
+                            element,
+                            own_storage(d.pixel_format, twin, storage),
+                            plane_element,
+                        ),
                         looped,
                     )
                 }?;
@@ -7666,6 +7809,20 @@ pub(crate) trait TextureObject {
         self.object().twin.is_some()
     }
 
+    /// Whether its storage element is a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin's view
+    /// (`bgra_twin`), which a kernel's write at a slot exchanges red and blue for under the
+    /// kernel's variant (`LoweringInputs::bgra_storage`), in place of an sRGB encode.
+    fn swaps(&self) -> bool {
+        self.encodes() && self.object().descriptor.pixel_format == PixelFormat::BGRA8Unorm
+    }
+
+    /// Where it [`swaps`](Self::swaps), whether a kernel may read it too: its twin reads without a
+    /// format (`bgra_twin_reads`).
+    fn swap_reads(&self) -> bool {
+        let inner = self.object();
+        bgra_twin_reads(inner.core.translator.profile(), inner.descriptor.usage)
+    }
+
     /// Whether it is a view with a storage element through the storage usage its image took for
     /// the view's format alone (`View`'s `extended`), which
     /// [`Metrics::extended_view_dispatches`](crate::Metrics::extended_view_dispatches) counts.
@@ -7811,7 +7968,9 @@ pub(crate) trait TextureObject {
     fn hold_levels(&self) -> Result<(), Error> {
         let inner = self.object();
         let levels = inner.descriptor.mipmap_level_count;
-        if levels < 2 || inner.index.is_none() {
+        // A texture of one level holds no run, its own element being its level, but where its
+        // storage view is a `BGRA8Unorm` texture's twin, which its own element does not hold.
+        if (levels < 2 && !self.swaps()) || inner.index.is_none() {
             return Ok(());
         }
         let mut run = lock(&inner.levels);
@@ -9203,7 +9362,10 @@ impl Device {
         &self,
         d: &TextureDescriptor,
     ) -> Result<crate::surface::PlanePlan, Error> {
-        let plan = self.prepare(d)?.1.unextended();
+        // A surface plane is planned without a `BGRA8Unorm` texture's twin (`plan_with`): its
+        // plan drops the storage usage the twin is for, and its view formats stay main's.
+        let (shape, usage) = own_checks(d)?;
+        let plan = plan_with(self.core(), d, usage, &shape, false)?.unextended();
         if plan.attachment_word.is_some() {
             return Err(Error::Unsupported(Gap::TextureFormat {
                 pixel_format: d.pixel_format,
@@ -9246,7 +9408,11 @@ impl Device {
     ) -> Result<Texture, Error> {
         let core = self.core();
         let d = *descriptor;
-        let checked = self.prepare(&d).and_then(|(shape, plan, usage)| {
+        // Planned as `plane_plan` plans it: without a `BGRA8Unorm` texture's twin (`plan_with`).
+        let prepared = own_checks(&d).and_then(|(shape, usage)| {
+            Ok((shape, plan_with(core, &d, usage, &shape, false)?, usage))
+        });
+        let checked = prepared.and_then(|(shape, plan, usage)| {
             // With no index, a plane shaders reach is reached through its views alone.
             if index.is_some() && !reached(d.pixel_format, usage) {
                 return Err(Error::Refused(Refusal::TextureIndex { index }));
@@ -9357,7 +9523,11 @@ impl Device {
                         &core.device,
                         &core.counters,
                         index,
-                        (element, storage, None),
+                        (
+                            element,
+                            own_storage(d.pixel_format, plan.twin, storage),
+                            None,
+                        ),
                         looped,
                     )
                 }?;
@@ -9426,5 +9596,74 @@ impl Texture {
                 Handed::Block(Arc::clone(block)).keep(handed);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bgra_twin_tests {
+    use super::{bgra_twin, bgra_twin_reads, own_storage, PixelFormat, TextureUsage};
+    use ash::vk;
+    use ash::vk::Handle;
+    use metal2vulkan::device::{Device, DeviceDescription, VkFeature};
+    use metal2vulkan::vk as table;
+
+    /// The floor's device where `B8G8R8A8_UNORM` has no storage element and `R8G8B8A8_UNORM`
+    /// has one it writes without a format, reading without one where `reads`, and no
+    /// `shaderStorageImageReadWithoutFormat`: each format's own bit then governs its reads.
+    fn device(reads: bool) -> Device {
+        let path = metal2vulkan_devtools::validation_dir().join("profiles/runtime-floor.json");
+        let text = std::fs::read_to_string(&path).expect("runtime-floor.json");
+        let mut desc = DeviceDescription::from_khronos_json(&text, None).expect("description");
+        desc.features
+            .remove(&VkFeature::ShaderStorageImageReadWithoutFormat);
+        let storage = table::FormatFeatureFlags2::STORAGE_IMAGE;
+        let write = table::FormatFeatureFlags2::STORAGE_WRITE_WITHOUT_FORMAT;
+        let read = table::FormatFeatureFlags2::STORAGE_READ_WITHOUT_FORMAT;
+        let formats = &mut desc.formats.formats;
+        let bgra = formats
+            .get_mut(&table::Format::B8G8R8A8_UNORM)
+            .expect("BGRA8");
+        bgra.optimal_tiling = bgra.optimal_tiling.difference(storage | write | read);
+        let rgba = formats
+            .get_mut(&table::Format::R8G8B8A8_UNORM)
+            .expect("RGBA8");
+        rgba.optimal_tiling |= storage | write;
+        match reads {
+            true => rgba.optimal_tiling |= read,
+            false => rgba.optimal_tiling = rgba.optimal_tiling.difference(read),
+        }
+        Device::from_queries(desc).expect("device")
+    }
+
+    /// A `BGRA8Unorm` texture shaders write takes the `R8G8B8A8_UNORM` twin on a device that
+    /// stores no `B8G8R8A8_UNORM`, whether or not the twin reads without a format; a kernel may
+    /// read through it only where it does (`bgra_twin_reads`), as the encoder refuses such a read
+    /// otherwise (`StorageElementCase::ReadWithoutFormat`).
+    #[test]
+    fn a_bgra_twin_is_read_only_where_its_format_reads_without_a_format() {
+        let usage = TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE;
+        for reads in [false, true] {
+            let dev = device(reads);
+            let profile = dev.profile();
+            assert!(
+                bgra_twin(profile, PixelFormat::BGRA8Unorm, usage)
+                    == Some(vk::Format::R8G8B8A8_UNORM),
+                "reads {reads}"
+            );
+            assert_eq!(bgra_twin_reads(profile, usage), reads);
+        }
+    }
+
+    /// A `BGRA8Unorm` texture with an `R8G8B8A8_UNORM` twin publishes no storage view at its own
+    /// index, which an argument buffer or a resource ID reaches with no exchange of red and blue;
+    /// one without a twin, and an sRGB texture with its UNORM twin, publish theirs.
+    #[test]
+    fn a_bgra_twin_is_kept_out_of_the_texture_s_own_storage_element() {
+        let view = Some(vk::ImageView::from_raw(7));
+        let rgba = Some(vk::Format::R8G8B8A8_UNORM);
+        assert_eq!(own_storage(PixelFormat::BGRA8Unorm, rgba, view), None);
+        assert_eq!(own_storage(PixelFormat::BGRA8Unorm, None, view), view);
+        assert_eq!(own_storage(PixelFormat::RGBA8UnormSRGB, rgba, view), view);
+        assert_eq!(own_storage(PixelFormat::RGBA8Unorm, None, view), view);
     }
 }

@@ -657,6 +657,21 @@ fn storage_format(
             StorageImageClass::SrgbEncode,
         ));
     }
+    // A `BGRA8Unorm` texture's storage element is an `R8G8B8A8_UNORM` view of its image, where the
+    // device stores no `B8G8R8A8_UNORM`: the slot exchanges red and blue
+    // (`LoweringInputs::bgra_storage`).
+    if bgra_storage(cx.inputs, s) {
+        if !cx
+            .profile
+            .accesses_without_format(s.uses.read, s.uses.write)
+        {
+            return Err(Unsupported::not_implemented(Feature::Format).into());
+        }
+        return Ok((
+            crate::spv::ImageFormat::Unknown,
+            StorageImageClass::SwizzleBgra,
+        ));
+    }
     let Some(choice) = cx.inputs.storage_images.get(&s.slot) else {
         if formatless_ok {
             return Ok((
@@ -950,10 +965,22 @@ fn level_views(
     push: &mut Vec<PushField>,
 ) -> Result<Option<u32>, Error> {
     let u = &s.uses;
-    if u.levels || u.level_views {
+    // A slot of a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin ([`bgra_storage`]) reaches the twin
+    // through its run alone, even at level 0: the runtime keeps the twin's view out of the
+    // texture's own storage element, which an argument buffer or a resource ID reaches with no
+    // exchange of red and blue.
+    let twin = bgra_storage(cx.inputs, s);
+    // A slot of the set this lowering does not exchange red and blue for (an integer one, or one a
+    // storage choice names) would reach the twin's `R8G8B8A8_UNORM` view as is, or the texture's
+    // own storage element, which is null: it is refused, as the texture's storage element is
+    // where there is no twin.
+    if cx.inputs.bgra_storage.contains(&s.slot) && !twin {
+        return Err(refuse());
+    }
+    if u.levels || u.level_views || twin {
         push.push(PushField::TextureLevels(s.slot));
     }
-    if !u.level_views {
+    if !u.level_views && !twin {
         return Ok(None);
     }
     // An image texel pointer into an element is not modelled (the atomics take no level).
@@ -985,6 +1012,17 @@ pub(crate) fn image_class(s: &SlotPlan) -> TexelClass {
 /// `float` or `half` slot of the set that no storage choice names.
 pub(crate) fn srgb_storage(inputs: &crate::pipeline::LoweringInputs, s: &SlotPlan) -> bool {
     inputs.srgb_storage.contains(&s.slot)
+        && !inputs.storage_images.contains_key(&s.slot)
+        && image_class(s) == TexelClass::Float
+}
+
+/// Whether storage slot `s` holds a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` view, which it reads
+/// and writes with red and blue exchanged (`LoweringInputs::bgra_storage`,
+/// `StorageImageClass::SwizzleBgra`): a `float` or `half` slot of the set that no storage choice
+/// names, and not an sRGB twin's.
+pub(crate) fn bgra_storage(inputs: &crate::pipeline::LoweringInputs, s: &SlotPlan) -> bool {
+    inputs.bgra_storage.contains(&s.slot)
+        && !srgb_storage(inputs, s)
         && !inputs.storage_images.contains_key(&s.slot)
         && image_class(s) == TexelClass::Float
 }
@@ -1276,8 +1314,13 @@ impl SlotPlan {
 /// an element of the array without a format: the runtime holds such a texture's UNORM twin there.
 pub(crate) fn identity_class(decl: &ImageDecl) -> Option<ImageHandleClass> {
     let storage = decl.usage == ImageUsage::Storage;
+    // So is one whose class exchanges red and blue (`SwizzleBgra`, `LoweringInputs::bgra_storage`):
+    // the runtime holds such a texture's `R8G8B8A8_UNORM` view there.
     let srgb = storage
-        && decl.class == StorageImageClass::SrgbEncode
+        && matches!(
+            decl.class,
+            StorageImageClass::SrgbEncode | StorageImageClass::SwizzleBgra
+        )
         && decl.format == crate::spv::ImageFormat::Unknown;
     let plain = !(decl.cube_as_array && !storage)
         && decl.extended.is_none()

@@ -1459,7 +1459,7 @@ impl RenderCommandEncoder {
             let encodes = lowered[table]
                 && access.writes()
                 && !draws.storage_reads.contains(&(table, slot))
-                && (self.tables[table].texture(slot)).is_some_and(|t| t.encodes());
+                && (self.tables[table].texture(slot)).is_some_and(|t| t.encodes() && !t.swaps());
             if encodes {
                 srgb[table] |= 1 << slot;
             }

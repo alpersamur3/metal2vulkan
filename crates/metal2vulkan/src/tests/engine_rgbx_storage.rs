@@ -210,6 +210,90 @@ fn an_srgb_storage_write_takes_the_devices_conversion() {
     assert!(ran > 0);
 }
 
+/// The lowering inputs holding texture slot 0 as a `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin
+/// (`LoweringInputs::bgra_storage`), as the runtime gives them on a device that stores no
+/// `B8G8R8A8_UNORM`.
+fn bgra_twin() -> LowerInputs {
+    let mut inputs = LowerInputs::new();
+    inputs.bgra_storage.insert(SLOT);
+    inputs
+}
+
+/// Whether SPIR-V module `words` holds an `OpVectorShuffle` of one vector with itself into `lanes`.
+fn shuffles(words: &[u32], lanes: [u32; 4]) -> bool {
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        let op = words[at] & 0xffff;
+        // OpVectorShuffle: result type, result, vector 1, vector 2, then the components.
+        if op == 79
+            && count == 9
+            && words[at + 3] == words[at + 4]
+            && words[at + 5..at + 9] == lanes
+        {
+            return true;
+        }
+        at += count.max(1);
+    }
+    false
+}
+
+/// A slot of `LoweringInputs::bgra_storage` (a `BGRA8Unorm` texture held through its
+/// `R8G8B8A8_UNORM` twin's storage element, on a device that stores no `B8G8R8A8_UNORM`) is declared
+/// without a format, of class `SwizzleBgra`: a write, `access::write` and `read_write`, and a
+/// `read_write` read exchange red and blue (an `OpVectorShuffle` of lanes 2, 1, 0, 3), `float` and
+/// `half`, on every committed profile, reaching the twin through the run of level elements its
+/// `PushField::TextureLevelBase` names; each module validates. The same kernel without the input,
+/// where it is lowered (a formatless read is not on a profile that reads no storage image without a
+/// format), exchanges nothing under another key; an integer slot of the set, which it does not
+/// exchange, is refused, at any level.
+#[test]
+fn a_bgra_twin_slot_exchanges_red_and_blue() {
+    let swap = [2, 1, 0, 3];
+    let mut ran = 0;
+    for texel in [Texel::Float, Texel::Half, Texel::Uint] {
+        let kernels = [
+            ("write", write_kernel(texel, "write")),
+            ("read_write", write_kernel(texel, "read_write")),
+            ("read", read_kernel(texel, 0)),
+        ];
+        for (access, body) in kernels {
+            let what = format!("{texel:?} {access}");
+            let Some(bc) = assemble(&what, &body) else {
+                return;
+            };
+            for (stem, p) in committed_profiles().expect("profiles") {
+                let what = format!("{what} on {stem}");
+                let compile = |inputs: &LowerInputs| {
+                    crate::pipeline::testing::compile_with(&bc, "k", &p, inputs)
+                };
+                // Without the input, a formatless read is refused on a profile that reads no
+                // storage image without a format: the slot names no format there.
+                let plain = compile(&LowerInputs::new()).ok();
+                if texel == Texel::Uint {
+                    assert!(compile(&bgra_twin()).is_err(), "{what}");
+                    continue;
+                }
+                let a = compile(&bgra_twin()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(shuffles(&a.module.words, swap), "{what}");
+                // The slot reaches the twin through its run of level elements alone, which the
+                // runtime's push names, as its own storage element stays null.
+                use crate::pipeline::sym::PushField;
+                let pushes = |field| (a.interface.push.fields.iter()).any(|f| f.field == field);
+                assert!(pushes(PushField::TextureLevelBase(SLOT)), "{what}");
+                assert!(pushes(PushField::TextureLevels(SLOT)), "{what}");
+                if let Some(plain) = plain {
+                    assert_ne!(a.key, plain.key, "{what}");
+                    assert!(!shuffles(&plain.module.words, swap), "{what}");
+                }
+                ran += 1;
+            }
+        }
+    }
+    assert!(ran > 0);
+}
+
 /// Under the identity domains, an `access::write` slot of `LoweringInputs::srgb_storage` (an 8-bit
 /// sRGB texture held through its UNORM twin's storage element) writes through the formatless
 /// storage array's element, encoding each color channel by the MSL transfer through the device's

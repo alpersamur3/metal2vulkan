@@ -1682,6 +1682,9 @@ pub(crate) fn storage_class(
     if slot::srgb_storage(cx.inputs, s) {
         return Ok(StorageImageClass::SrgbEncode);
     }
+    if slot::bgra_storage(cx.inputs, s) {
+        return Ok(StorageImageClass::SwizzleBgra);
+    }
     Ok(cx
         .inputs
         .storage_images

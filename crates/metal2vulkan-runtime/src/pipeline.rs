@@ -1241,7 +1241,11 @@ impl crate::Device {
         let compiled = match core.kernels.find(&key) {
             Some(compiled) => compiled,
             None => {
-                let compiled = Arc::new(Compiled::of(core, descriptor, (0, 0, Chroma::default()))?);
+                let compiled = Arc::new(Compiled::of(
+                    core,
+                    descriptor,
+                    ([0, 0], 0, Chroma::default()),
+                )?);
                 core.kernels.keep(key.clone(), compiled, &core.counters)
             }
         };
@@ -1285,7 +1289,7 @@ impl Compiled {
     fn of(
         core: &Arc<Core>,
         descriptor: &ComputePipelineDescriptor,
-        (srgb, words, chroma): (u128, u32, Chroma),
+        ([srgb, bgra], words, chroma): ([u128; 2], u32, Chroma),
     ) -> Result<Compiled, Error> {
         let core = Arc::clone(core);
         let budget = Budget::standard();
@@ -1304,6 +1308,14 @@ impl Compiled {
                 let mut inputs = descriptor.lowering_inputs();
                 inputs.srgb_storage = (0..TEXTURE_SLOTS)
                     .filter(|&index| srgb >> index & 1 == 1)
+                    .map(|index| SlotRef {
+                        stage: Stage::Kernel,
+                        class: SlotClass::Texture,
+                        index,
+                    })
+                    .collect();
+                inputs.bgra_storage = (0..TEXTURE_SLOTS)
+                    .filter(|&index| bgra >> index & 1 == 1)
                     .map(|index| SlotRef {
                         stage: Stage::Kernel,
                         class: SlotClass::Texture,
@@ -2713,14 +2725,14 @@ impl PipelineInner {
     /// not.
     pub(crate) fn variant(
         &self,
-        srgb: u128,
+        twins: [u128; 2],
         words: u32,
         chroma: Chroma,
     ) -> Option<Result<Arc<Compiled>, Error>> {
         let core = self.core();
         let (descriptor, key) = self.source.as_ref()?;
         let key = KernelKey {
-            srgb: [srgb, 0],
+            srgb: twins,
             words: u64::from(words),
             chroma,
             ..key.clone()
@@ -2736,7 +2748,7 @@ impl PipelineInner {
             core.counters.count(Metric::TwoPlaneContents);
         }
         let made =
-            Compiled::of(core, descriptor, (srgb, words, chroma)).and_then(
+            Compiled::of(core, descriptor, (twins, words, chroma)).and_then(
                 |compiled| match covers(&self.compiled.whole.interface, &compiled.whole.interface) {
                     true => Ok(core.kernels.keep(key, Arc::new(compiled), &core.counters)),
                     false => Err(gap(KernelInputKind::ConstexprSampler)),

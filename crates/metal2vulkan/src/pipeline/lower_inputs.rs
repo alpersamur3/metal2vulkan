@@ -119,6 +119,14 @@ pub struct LoweringInputs {
     /// its reads decode. A slot of no such access, or of another numeric type, is ignored.
     #[cfg_attr(feature = "serde", serde(default))]
     pub srgb_storage: BTreeSet<SlotRef>,
+    /// Storage texture slots bound to a `BGRA8Unorm` texture whose storage element is a view of
+    /// `R8G8B8A8_UNORM`, on a device that stores no `B8G8R8A8_UNORM` through a storage image
+    /// (PowerVR's C-Series driver lists no `STORAGE_IMAGE` for it, which Vulkan does not
+    /// require): each such slot a `half` or `float` function writes or reads is declared without
+    /// a format, of class `SwizzleBgra`, so its writes and reads exchange red and blue. A slot of
+    /// no such access, or of another numeric type, is ignored.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub bgra_storage: BTreeSet<SlotRef>,
     /// The fragment function's render pipeline has a vertex function that writes
     /// `[[viewport_array_index]]`. That function stores `ViewportIndex` as 0 for an index at or
     /// past the draw's viewport count, where Metal draws through viewport 0 and its fragment

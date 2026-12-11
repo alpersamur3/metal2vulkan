@@ -34,7 +34,9 @@ pub(crate) const KERNEL_ENTRIES: usize = 1024;
 /// the buffer slots bound at a multiple of 4 below their argument's alignment, bit `i` the vertex
 /// function's slot `i` and bit `32 + i` the fragment function's, and the texture slots that hold
 /// an 8-bit sRGB texture's UNORM twin, bit `i` of `srgb`'s first the vertex function's slot `i`
-/// and of its second the fragment function's (`RenderPipelineState::for_draws`); and for either
+/// and of its second the fragment function's (`RenderPipelineState::for_draws`); for a compute
+/// state's, its first the kernel's slots of an 8-bit sRGB twin and its second those of a
+/// `BGRA8Unorm` texture's `R8G8B8A8_UNORM` twin (`LoweringInputs::bgra_storage`); and for either
 /// state's content for a 4:2:2 texture, where its draws or dispatches read one ([`Chroma`]).
 /// Each is 0 for every other content.
 #[derive(Clone, PartialEq, Eq, Hash)]
