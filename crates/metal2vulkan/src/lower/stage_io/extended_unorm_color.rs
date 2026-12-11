@@ -32,20 +32,42 @@
 //! under an addition, `Fs v r + (1 + Fd) c` under a subtraction, and `v r + c` under a minimum or a
 //! maximum, `Fs` and `Fd` Metal's factors' values from the clamped output; `BGR10_XR`'s alpha is 1.
 
+use crate::device::requirements::VkFeature;
 use crate::error::{Error, Feature, FormatCause, Unsupported};
 use crate::lower::arith::extended_range::{per_lane_f, write_codes};
-use crate::lower::arith::{FloatFmt, Form};
+use crate::lower::arith::narrow;
+use crate::lower::arith::{FloatFmt, Form, Held};
+use crate::lower::emit::EmitCx;
 use crate::lower::select::SelectCx;
+use crate::lower::texture::extended_unorm::Fields;
 use crate::metal::format::{extended_unorm_field, ExtendedRange};
 use crate::metal::{BlendFactor, BlendOperation, PixelFormat};
-use crate::pipeline::extended_blend::{covered, notes};
-use crate::pipeline::lower_inputs::ExtendedUnormColor;
+use crate::pipeline::artifact::PrecisionNote;
+use crate::pipeline::extended_blend::{
+    covered, notes, shader_blend_needs_dst_alpha, shader_blend_supported,
+};
+use crate::pipeline::facts::RuntimeFact;
+use crate::pipeline::lower_inputs::{ExtendedUnormBlend, ExtendedUnormColor};
 use crate::pipeline::stage_io::{IoNumeric, IoType};
-use crate::pipeline::sym::Stage;
+use crate::pipeline::sym::{SampledType, Stage};
 use crate::spirv::builder::FunctionBuilder;
 use crate::spirv::error::BResult;
 use crate::spirv::ids::Value;
 use crate::spirv::ir::{BinOp, ConvOp, GlslOp, Type};
+
+/// Plan for a color attachment (`RGB10A8_2P_XR10` or `BGR10_XR`) whose RGB blend is computed in
+/// the fragment shader over an ordered in-place input attachment read because fixed-function
+/// Vulkan blending does not cover it (`pipeline::extended_blend::shader_blend_supported`) and the
+/// active render path guarantees primitive-order reads via
+/// `VK_EXT_rasterization_order_attachment_access`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShaderBlend {
+    /// Fields of the attachment's color plane (`Fields::Ten`).
+    pub(super) fields: Fields,
+    /// When the RGB blend factors read destination alpha from `RGB10A8_2P_XR10`'s second plane,
+    /// the alpha plane's Vulkan input attachment index (`VariantKey::input_attachments`).
+    pub(super) plane_input: Option<u32>,
+}
 
 /// The form whose codes a `BGR10_XR` or `BGRA10_XR` output takes: the four linear codes, red
 /// first (`BGR10_XR`'s alpha code unused).
@@ -76,14 +98,13 @@ pub(super) fn plan(
         return Err(Unsupported::not_implemented(Feature::Format).into());
     }
     if let Some(b) = e.blend {
-        if !covered(e.pixel_format, &b) {
-            return Err(match e.plane {
-                Some(_) => Unsupported::format_use(FormatCause::TwoPlaneBlend),
-                None => Unsupported::not_implemented(Feature::Format),
-            }
-            .into());
+        if covered(e.pixel_format, &b) {
+            cx.precision.extend(notes(e.pixel_format, &b));
+        } else if shader_blend_supported(e.pixel_format, &b) {
+            plan_shader_blend(cx, color, e, &b)?;
+        } else {
+            return Err(refused_blend(e));
         }
-        cx.precision.extend(notes(e.pixel_format, &b));
     }
     let sp = &mut cx.families.stage_io;
     sp.interface.extended_unorm_colors.insert(color, e);
@@ -95,10 +116,82 @@ pub(super) fn plan(
     }))
 }
 
+fn refused_blend(e: ExtendedUnormColor) -> Error {
+    match e.plane {
+        Some(_) => Unsupported::format_use(FormatCause::TwoPlaneBlend),
+        None => Unsupported::not_implemented(Feature::Format),
+    }
+    .into()
+}
+
+/// Plan a shader-emulated RGB blend for color attachment `color` (`RGB10A8_2P_XR10` or
+/// `BGR10_XR`) strictly over the ordered in-place input-attachment path
+/// (`VK_EXT_rasterization_order_attachment_access` + `LoweringInputs::input_attachments`).
+/// Retains the pipeline refusal whenever primitive-order reads of every destination plane the
+/// blend uses cannot be guaranteed (e.g. feedback-loop / dynamic-rendering paths, `bare` passes
+/// without input attachments, devices without rasterization-order color attachment access,
+/// arrayed fetches, or planes past `IN_PLACE_COLORS`).
+fn plan_shader_blend(
+    cx: &mut SelectCx<'_>,
+    color: u32,
+    e: ExtendedUnormColor,
+    b: &ExtendedUnormBlend,
+) -> Result<(), Error> {
+    let Some(fields) = Fields::of(e.pixel_format) else {
+        return Err(cx.invariant("an extended-range color whose fields are not known"));
+    };
+    if e.plane.is_some() && cx.inputs.multisampled {
+        return Err(Unsupported::format_use(FormatCause::TwoPlaneSamples).into());
+    }
+    let ordered = VkFeature::RasterizationOrderColorAttachmentAccess;
+    if !cx.profile.fields().enabled.features.contains(&ordered) {
+        return Err(refused_blend(e));
+    }
+    if cx.inputs.arrayed_fetches.contains(&color)
+        || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
+    {
+        return Err(refused_blend(e));
+    }
+    let needs_alpha = e.plane.is_some() && shader_blend_needs_dst_alpha(b);
+    let plane_input = if needs_alpha {
+        let Some(slot) = e
+            .plane
+            .filter(|slot| cx.inputs.input_attachments.get(slot) == Some(&SampledType::Float))
+        else {
+            return Err(refused_blend(e));
+        };
+        Some(slot)
+    } else {
+        None
+    };
+    cx.families
+        .fragment
+        .inputs
+        .insert(color, SampledType::Float);
+    if let Some(slot) = plane_input {
+        cx.families.fragment.inputs.insert(slot, SampledType::Float);
+    }
+    cx.families.fragment.in_place_colors.insert(color, false);
+    cx.facts.insert(RuntimeFact::FramebufferFetch { color });
+    crate::lower::fragment::fetch::plan_sample(cx)?;
+    cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
+    cx.precision.insert(PrecisionNote::ExtendedRangeBlend);
+    cx.families.stage_io.extended_unorm_shader_blends.insert(
+        color,
+        ShaderBlend {
+            fields,
+            plane_input,
+        },
+    );
+    Ok(())
+}
+
 /// The four `float`s the function stores for output `x` (form `f`, `float` or `half` lanes) to
 /// the attachment `e`, in its image's channels (the module docs).
 pub(super) fn encode(
+    cx: &mut EmitCx<'_>,
     fb: &mut FunctionBuilder<'_>,
+    color: u32,
     e: ExtendedUnormColor,
     f: Form,
     x: Value,
@@ -112,6 +205,48 @@ pub(super) fn encode(
         Some(_) => clamped(fb, v)?,
         None => v,
     };
+    if let Some(sb) = cx
+        .plan
+        .families
+        .stage_io
+        .extended_unorm_shader_blends
+        .get(&color)
+        .copied()
+    {
+        let Some(b) = e.blend else {
+            return Err(cx.fail("shader-emulated extended blend without blend state"));
+        };
+        let raw_dst = crate::lower::fragment::input::texel(cx, fb, color)?;
+        let dst = crate::lower::texture::extended_unorm::fetched(fb, sb.fields, raw_dst)?;
+        let dst = match sb.plane_input {
+            Some(slot) => {
+                let byte = crate::lower::fragment::input::texel(cx, fb, slot)?;
+                let half = Form {
+                    held: Held::Float(FloatFmt::Half),
+                    lanes: 4,
+                };
+                let byte = narrow::round(fb, half, byte)?;
+                fb.vector_shuffle(dst, byte, &[0, 1, 2, 4])?
+            }
+            None => dst,
+        };
+        let dst = clamped(fb, dst)?;
+        let result = shader_blend_rgb(fb, b, v, dst)?;
+        let codes = write_codes(fb, CODES, result)?;
+        let ft = vec4(fb)?;
+        let codes = fb.convert(ConvOp::ConvertUToF, codes, ft)?;
+        let scale = per_lane_f(fb, [scale; 4])?;
+        let offset = per_lane_f(fb, [offset; 4])?;
+        let fields = fb.binary(BinOp::FMul, codes, scale)?;
+        let fields = fb.binary(BinOp::FAdd, fields, offset)?;
+        let k = per_lane_f(fb, [1.0 / max; 4])?;
+        let fractions = fb.binary(BinOp::FMul, fields, k)?;
+        let alpha_val = match e.plane.is_some() {
+            true => per_lane_f(fb, [0.0; 4])?,
+            false => per_lane_f(fb, [1.0; 4])?,
+        };
+        return fb.vector_shuffle(fractions, alpha_val, &[0, 1, 2, 7]);
+    }
     let blended = e.blend.is_some_and(|b| !b.stores_source(e.pixel_format));
     let fractions = match e.blend {
         Some(b) if blended => {
@@ -273,6 +408,65 @@ fn factor(fb: &mut FunctionBuilder<'_>, f: BlendFactor, alpha: bool, v: Value) -
         // Metal's saturated source alpha is `min(a, 1 - 1)` in a color term, 1 in an alpha one.
         F::SourceAlphaSaturated if alpha => one,
         F::SourceAlphaSaturated => fb.glsl(GlslOp::FMin, &[a, zero])?,
+        _ => zero,
+    })
+}
+
+/// Evaluates Metal's RGB blend equation `b` in the fragment shader for clamped source `src` and
+/// decoded destination `dst` (both `vec4<f32>`, with `dst.a` from the alpha plane for
+/// `RGB10A8_2P_XR10` when needed, or `1.0` for `BGR10_XR`).
+fn shader_blend_rgb(
+    fb: &mut FunctionBuilder<'_>,
+    b: ExtendedUnormBlend,
+    src: Value,
+    dst: Value,
+) -> BResult<Value> {
+    match b.rgb_operation {
+        BlendOperation::Min => fb.glsl(GlslOp::FMin, &[src, dst]),
+        BlendOperation::Max => fb.glsl(GlslOp::FMax, &[src, dst]),
+        BlendOperation::Add | BlendOperation::Subtract | BlendOperation::ReverseSubtract => {
+            let fs = shader_factor(fb, b.source_rgb, src, dst)?;
+            let fd = shader_factor(fb, b.destination_rgb, src, dst)?;
+            let s = fb.binary(BinOp::FMul, fs, src)?;
+            let d = fb.binary(BinOp::FMul, fd, dst)?;
+            match b.rgb_operation {
+                BlendOperation::Add => fb.binary(BinOp::FAdd, s, d),
+                BlendOperation::Subtract => fb.binary(BinOp::FSub, s, d),
+                BlendOperation::ReverseSubtract => fb.binary(BinOp::FSub, d, s),
+                _ => unreachable!(),
+            }
+        }
+        BlendOperation::Unspecialized => Ok(src),
+    }
+}
+
+/// Evaluates Metal's RGB blend factor `f` for clamped source `src` and decoded destination `dst`.
+fn shader_factor(
+    fb: &mut FunctionBuilder<'_>,
+    f: BlendFactor,
+    src: Value,
+    dst: Value,
+) -> BResult<Value> {
+    use BlendFactor as F;
+    let one = per_lane_f(fb, [1.0; 4])?;
+    let zero = per_lane_f(fb, [0.0; 4])?;
+    let src_a = fb.vector_shuffle(src, src, &[3, 3, 3, 3])?;
+    let dst_a = fb.vector_shuffle(dst, dst, &[3, 3, 3, 3])?;
+    Ok(match f {
+        F::Zero => zero,
+        F::One => one,
+        F::SourceColor => src,
+        F::OneMinusSourceColor => fb.binary(BinOp::FSub, one, src)?,
+        F::SourceAlpha => src_a,
+        F::OneMinusSourceAlpha => fb.binary(BinOp::FSub, one, src_a)?,
+        F::DestinationColor => dst,
+        F::OneMinusDestinationColor => fb.binary(BinOp::FSub, one, dst)?,
+        F::DestinationAlpha => dst_a,
+        F::OneMinusDestinationAlpha => fb.binary(BinOp::FSub, one, dst_a)?,
+        F::SourceAlphaSaturated => {
+            let inv_dst_a = fb.binary(BinOp::FSub, one, dst_a)?;
+            fb.glsl(GlslOp::FMin, &[src_a, inv_dst_a])?
+        }
         _ => zero,
     })
 }

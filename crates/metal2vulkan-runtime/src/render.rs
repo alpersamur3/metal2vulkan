@@ -2089,24 +2089,33 @@ struct Content {
     mesh: Option<MeshThreads>,
 }
 
-/// Whether `error` is the translator refusing a `bare` (no-inputs) lowering because an
-/// `RGB10A8_2P_XR10` alpha-plane framebuffer fetch needs `VK_EXT_attachment_feedback_loop_layout`
-/// without input attachments: the own-inputs lowering already lowered it through set 3's input
-/// attachments, so the content keeps its own-inputs form alone (`Draws::needs_own_inputs`).
-fn is_in_place_plane_fetch_refusal(error: &Error) -> bool {
+/// Whether `error` is the translator refusing a `bare` (no-inputs) lowering because the fragment
+/// shader requires in-place input attachments (an `RGB10A8_2P_XR10` alpha-plane framebuffer fetch
+/// without `VK_EXT_attachment_feedback_loop_layout`, or a shader-emulated extended-range blend
+/// that requires ordered input attachments): the own-inputs lowering already succeeded through set
+/// 3's input attachments, so the content keeps its own-inputs form alone (`Draws::needs_own_inputs`).
+fn is_in_place_only_refusal(error: &Error) -> bool {
     let Error::Translation { error: inner, .. } = error else {
         return false;
     };
     let metal2vulkan::error::Error::Unsupported(u) = inner else {
         return false;
     };
-    u.feature == metal2vulkan::error::Feature::FramebufferFetch
+    (u.feature == metal2vulkan::error::Feature::FramebufferFetch
         && u.needs
             == metal2vulkan::error::Needs::AnyOf(vec![vec![
                 metal2vulkan::error::Capability::Feature(
                     metal2vulkan::device::VkFeature::AttachmentFeedbackLoopLayout,
                 ),
-            ]])
+            ]]))
+        || (u.feature == metal2vulkan::error::Feature::Format
+            && u.needs == metal2vulkan::error::Needs::NotImplemented
+            && matches!(
+                u.cause,
+                None | Some(metal2vulkan::error::Cause::Format(
+                    metal2vulkan::error::FormatCause::TwoPlaneBlend
+                ))
+            ))
 }
 
 impl RenderCompiled {
@@ -2133,7 +2142,7 @@ impl RenderCompiled {
                         translating(core, || translator.compile_render_pipeline(&bare, budget));
                     Some(compiled.map_err(Error::translation)?)
                 }
-                Err(error) if is_in_place_plane_fetch_refusal(&error) => None,
+                Err(error) if is_in_place_only_refusal(&error) => None,
                 Err(error) => return Err(error),
             },
             false => None,

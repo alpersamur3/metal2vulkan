@@ -878,3 +878,331 @@ fn two_plane_targets_render_their_alpha_planes_past_the_last_attachment() {
         assert!(is_cause(&e, FormatCause::TwoPlaneBlend), "{stem}: {e}");
     }
 }
+
+/// Uncovered RGB blends on `RGB10A8_2P_XR10` (such as Core Animation's clip-mask multiply
+/// `DestinationColor`/`Zero`, `DestinationOver`, `SourceAtop`, `Screen`, `ReverseSubtract`,
+/// `Min`, and `Max`) and `BGR10_XR` lower in the fragment shader ONLY when the active render path
+/// guarantees primitive-order reads of every destination plane the blend uses:
+/// `VkFeature::RasterizationOrderColorAttachmentAccess` enabled AND the color plane (plus the
+/// alpha plane when reading destination alpha) present in `LoweringInputs::input_attachments`.
+///
+/// Paths without that ordering guarantee — dynamic rendering / feedback-loop paths with empty
+/// `input_attachments`, devices lacking `RasterizationOrderColorAttachmentAccess`, arrayed
+/// fetches, or alpha planes past `IN_PLACE_COLORS` — retain the existing pipeline refusal.
+#[test]
+fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+    use crate::device::requirements::VkFeature;
+    use crate::metal::{BlendFactor as F, BlendOperation as O};
+    use crate::pipeline::artifact::PrecisionNote;
+    use crate::pipeline::sym::{PushField, ResourceKind};
+    use vk::BlendFactor as V;
+    use vk::ColorComponentFlags as C;
+    let Some(bc) = fixture() else {
+        return;
+    };
+    let cases = [
+        (
+            "multiply",
+            F::DestinationColor,
+            F::Zero,
+            O::Add,
+            false,
+            (V::DST_COLOR, V::ZERO, vk::BlendOp::ADD),
+        ),
+        (
+            "screen",
+            F::One,
+            F::OneMinusSourceColor,
+            O::Add,
+            false,
+            (V::ONE, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD),
+        ),
+        (
+            "destination-over",
+            F::OneMinusDestinationAlpha,
+            F::One,
+            O::Add,
+            true,
+            (V::ONE_MINUS_DST_COLOR, V::ONE, vk::BlendOp::ADD),
+        ),
+        (
+            "source-atop",
+            F::DestinationAlpha,
+            F::OneMinusSourceAlpha,
+            O::Add,
+            true,
+            (V::DST_COLOR, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD),
+        ),
+        (
+            "reverse-subtract",
+            F::One,
+            F::One,
+            O::ReverseSubtract,
+            false,
+            (V::ONE, V::ONE, vk::BlendOp::REVERSE_SUBTRACT),
+        ),
+        (
+            "xor",
+            F::OneMinusDestinationAlpha,
+            F::OneMinusSourceAlpha,
+            O::Add,
+            true,
+            (V::ONE_MINUS_DST_COLOR, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD),
+        ),
+        (
+            "source-alpha-saturated",
+            F::SourceAlphaSaturated,
+            F::One,
+            O::Add,
+            true,
+            (V::ONE, V::ONE, vk::BlendOp::ADD),
+        ),
+    ];
+
+    // 1. Ordered profile (`lavapipe`, which enables `RasterizationOrderColorAttachmentAccess`)
+    //    with `input_attachments` populated for WebKit/CA's 3-attachment pass
+    //    `[RGB10A8_2P_XR10, RGBA16Float, R32Float]` (alpha plane at attachment 3 < 4).
+    let ordered = venue("lavapipe");
+    assert!(
+        ordered
+            .fields()
+            .enabled
+            .features
+            .contains(&VkFeature::RasterizationOrderColorAttachmentAccess),
+        "lavapipe enables RasterizationOrderColorAttachmentAccess"
+    );
+    let v_ordered = compile(&bc, "rt6_fill_vertex", &ordered).expect("vertex");
+    for (name, src, dst, op, needs_alpha, want_plane_blend) in cases {
+        let mut r = RenderLinkInputs::new();
+        let mut c0 = ColorAttachmentDescriptor::new(PixelFormat::RGB10A82PXR10);
+        c0.blending_enabled = true;
+        c0.source_rgb_blend_factor = src;
+        c0.destination_rgb_blend_factor = dst;
+        c0.rgb_blend_operation = op;
+        c0.source_alpha_blend_factor = src;
+        c0.destination_alpha_blend_factor = dst;
+        c0.alpha_blend_operation = op;
+        r.color_attachments[0] = Some(c0);
+        r.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float));
+        r.color_attachments[2] = Some(ColorAttachmentDescriptor::new(PixelFormat::R32Float));
+
+        let mut inputs = fragment_inputs(&r, &ordered);
+        inputs.input_attachments = crate::pipeline::color_writes::input_attachments(
+            &r.color_attachments,
+            false,
+            &ordered,
+        );
+        let f = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &inputs)
+            .unwrap_or_else(|e| panic!("ordered {name}: {e}"));
+        assert_eq!(f.interface.in_place_colors, [0u32], "ordered {name}");
+        assert!(
+            !f.interface.push.fields.iter().any(|p| matches!(
+                p.field,
+                PushField::FetchedColor { .. } | PushField::FetchedPlane { .. }
+            )),
+            "ordered {name}: reads strictly via input attachments, not sampled heap/set 2"
+        );
+        assert!(
+            !f.precision
+                .contains(&PrecisionNote::UnorderedFetchWithinDraw),
+            "ordered {name}: primitive-order reads are guaranteed"
+        );
+        let has_input = |slot: u32| {
+            f.interface
+                .descriptors
+                .iter()
+                .any(|desc| desc.slot.kind == ResourceKind::InputAttachment(slot))
+        };
+        assert!(has_input(0), "ordered {name}: color plane input attachment");
+        assert_eq!(
+            has_input(3),
+            needs_alpha,
+            "ordered {name}: alpha plane input attachment"
+        );
+        let l = link(&[&v_ordered, &f], &render(&r), &ordered)
+            .unwrap_or_else(|e| panic!("ordered {name} link: {e}"));
+        let states = &l.graphics.as_ref().expect("graphics").color_attachments;
+        assert_eq!(states.len(), 4, "ordered {name}");
+        let s0 = states[0].expect("color 0");
+        assert!(s0.blend.is_none(), "ordered {name}: shader-blended");
+        assert_eq!(s0.write_mask, C::R | C::G | C::B | C::A, "ordered {name}");
+        let sp = states[3].expect("alpha plane at 3");
+        assert_eq!(sp.format, vk::Format::R8_UNORM, "ordered {name}");
+        assert_eq!(sp.write_mask, C::R, "ordered {name}");
+        let pb = sp.blend.expect("alpha plane blend");
+        assert_eq!(
+            (pb.src_color, pb.dst_color, pb.color_op),
+            want_plane_blend,
+            "ordered {name}"
+        );
+        for s in [&*v_ordered, &*f] {
+            let w = relocate(s, &l.table).expect("relocate");
+            check_words_valid(&w, &s.requirements, &ordered)
+                .unwrap_or_else(|e| panic!("ordered {name} L3: {e}"));
+        }
+
+        // Without `input_attachments` (dynamic rendering / feedback-loop path, or `bare` pass),
+        // even on a profile with `AttachmentFeedbackLoopLayout` AND
+        // `RasterizationOrderColorAttachmentAccess`, the pipeline MUST stay refused.
+        let bare_inputs = fragment_inputs(&r, &ordered);
+        let e = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &bare_inputs)
+            .expect_err("without input_attachments must refuse");
+        assert!(
+            matches!(&e, Error::Unsupported(u)
+                if u.cause == Some(Cause::Format(FormatCause::TwoPlaneBlend))),
+            "bare {name}: {e:?}"
+        );
+
+        // With arrayed fetch on color 0, input attachments cannot serve it: must stay refused.
+        let mut arrayed_inputs = inputs.clone();
+        arrayed_inputs.arrayed_fetches.insert(0);
+        let e = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &arrayed_inputs)
+            .expect_err("arrayed fetch must refuse");
+        assert!(
+            matches!(&e, Error::Unsupported(u)
+                if u.cause == Some(Cause::Format(FormatCause::TwoPlaneBlend))),
+            "arrayed {name}: {e:?}"
+        );
+    }
+
+    // 2. When 4 color attachments push the alpha plane to attachment 4 (`>= IN_PLACE_COLORS`),
+    //    blends that read destination alpha MUST refuse, while blends that only read RGB succeed.
+    {
+        let mut r = RenderLinkInputs::new();
+        r.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGB10A82PXR10));
+        r.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float));
+        r.color_attachments[2] = Some(ColorAttachmentDescriptor::new(PixelFormat::R32Float));
+        r.color_attachments[3] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
+
+        let mut dst_over = r.clone();
+        let c0 = dst_over.color_attachments[0].as_mut().unwrap();
+        c0.blending_enabled = true;
+        c0.source_rgb_blend_factor = F::OneMinusDestinationAlpha;
+        c0.destination_rgb_blend_factor = F::One;
+        c0.source_alpha_blend_factor = F::OneMinusDestinationAlpha;
+        c0.destination_alpha_blend_factor = F::One;
+        let mut inputs = fragment_inputs(&dst_over, &ordered);
+        inputs.input_attachments = crate::pipeline::color_writes::input_attachments(
+            &dst_over.color_attachments,
+            false,
+            &ordered,
+        );
+        let e = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &inputs)
+            .expect_err("alpha plane past IN_PLACE_COLORS must refuse destination-over");
+        assert!(
+            matches!(&e, Error::Unsupported(u)
+                if u.cause == Some(Cause::Format(FormatCause::TwoPlaneBlend))),
+            "plane-4 destination-over: {e:?}"
+        );
+
+        let mut mul = r.clone();
+        let c0 = mul.color_attachments[0].as_mut().unwrap();
+        c0.blending_enabled = true;
+        c0.source_rgb_blend_factor = F::DestinationColor;
+        c0.destination_rgb_blend_factor = F::Zero;
+        c0.source_alpha_blend_factor = F::DestinationColor;
+        c0.destination_alpha_blend_factor = F::Zero;
+        let mut inputs = fragment_inputs(&mul, &ordered);
+        inputs.input_attachments = crate::pipeline::color_writes::input_attachments(
+            &mul.color_attachments,
+            false,
+            &ordered,
+        );
+        let f = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &inputs)
+            .expect("plane-4 multiply reads only color 0");
+        let l = link(&[&v_ordered, &f], &render(&mul), &ordered).expect("plane-4 multiply link");
+        let w = relocate(&f, &l.table).expect("relocate");
+        check_words_valid(&w, &f.requirements, &ordered).expect("plane-4 multiply L3");
+    }
+
+    // 3. Profile WITHOUT `RasterizationOrderColorAttachmentAccess` (`moltenvk-m3`): even WITH
+    //    `input_attachments` populated, shader blending MUST refuse because overlapping fragments
+    //    within a draw are unordered.
+    let unordered = venue("moltenvk-m3");
+    assert!(
+        !unordered
+            .fields()
+            .enabled
+            .features
+            .contains(&VkFeature::RasterizationOrderColorAttachmentAccess),
+        "moltenvk-m3 lacks RasterizationOrderColorAttachmentAccess"
+    );
+    for (name, src, dst, op, _, _) in cases {
+        let mut r = pipeline_of(PixelFormat::RGB10A82PXR10, ColorWriteMask::ALL, true);
+        let c = r.color_attachments[0].as_mut().unwrap();
+        c.source_rgb_blend_factor = src;
+        c.destination_rgb_blend_factor = dst;
+        c.rgb_blend_operation = op;
+        c.source_alpha_blend_factor = src;
+        c.destination_alpha_blend_factor = dst;
+        c.alpha_blend_operation = op;
+        let mut inputs = fragment_inputs(&r, &unordered);
+        inputs.input_attachments = crate::pipeline::color_writes::input_attachments(
+            &r.color_attachments,
+            false,
+            &unordered,
+        );
+        let e = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &inputs)
+            .expect_err("unordered device must refuse shader blend");
+        assert!(
+            matches!(&e, Error::Unsupported(u)
+                if u.cause == Some(Cause::Format(FormatCause::TwoPlaneBlend))),
+            "unordered {name}: {e:?}"
+        );
+    }
+
+    // 4. `BGR10_XR` clip-mask multiply (`DestinationColor`/`Zero`) and `ReverseSubtract`:
+    //    succeeds with ordered `input_attachments`, refuses without `input_attachments` or
+    //    without `RasterizationOrderColorAttachmentAccess`.
+    for (name, src, dst, op) in [
+        ("multiply", F::DestinationColor, F::Zero, O::Add),
+        ("reverse-subtract", F::One, F::One, O::ReverseSubtract),
+    ] {
+        let mut r = pipeline_of(PixelFormat::BGR10XR, ColorWriteMask::ALL, true);
+        let c = r.color_attachments[0].as_mut().unwrap();
+        c.source_rgb_blend_factor = src;
+        c.destination_rgb_blend_factor = dst;
+        c.rgb_blend_operation = op;
+
+        let mut inputs = fragment_inputs(&r, &ordered);
+        inputs.input_attachments = crate::pipeline::color_writes::input_attachments(
+            &r.color_attachments,
+            false,
+            &ordered,
+        );
+        let f = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &inputs)
+            .unwrap_or_else(|e| panic!("bgr10 ordered {name}: {e}"));
+        assert_eq!(f.interface.in_place_colors, [0u32], "bgr10 {name}");
+        let l = link(&[&v_ordered, &f], &render(&r), &ordered)
+            .unwrap_or_else(|e| panic!("bgr10 ordered {name} link: {e}"));
+        assert!(
+            l.graphics.as_ref().expect("graphics").color_attachments[0]
+                .unwrap()
+                .blend
+                .is_none(),
+            "bgr10 {name}"
+        );
+        for s in [&*v_ordered, &*f] {
+            let w = relocate(s, &l.table).expect("relocate");
+            check_words_valid(&w, &s.requirements, &ordered)
+                .unwrap_or_else(|e| panic!("bgr10 {name} L3: {e}"));
+        }
+
+        // Bare (no input_attachments) on ordered profile: refused.
+        let bare_inputs = fragment_inputs(&r, &ordered);
+        let e = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &bare_inputs)
+            .expect_err("bgr10 bare must refuse");
+        assert!(is_format_refusal(&e), "bgr10 bare {name}: {e:?}");
+
+        // With input_attachments on unordered profile: refused.
+        let mut u_inputs = fragment_inputs(&r, &unordered);
+        u_inputs.input_attachments = crate::pipeline::color_writes::input_attachments(
+            &r.color_attachments,
+            false,
+            &unordered,
+        );
+        let e = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &u_inputs)
+            .expect_err("bgr10 unordered must refuse");
+        assert!(is_format_refusal(&e), "bgr10 unordered {name}: {e:?}");
+    }
+}

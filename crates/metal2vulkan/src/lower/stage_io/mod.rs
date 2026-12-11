@@ -428,10 +428,14 @@ pub struct StageIoPlan {
     /// as the raw texel Metal stores (`extended_color::encode`), with the form each is held in
     /// (and, a bfloat one's rounding).
     pub extended: BTreeMap<u32, crate::pipeline::lower_inputs::ExtendedRangeColor>,
-    /// The `BGR10_XR` and `BGRA10_XR` attachments whose `float` or `half` output each return
-    /// stores as the codes' fractions, or the corrected source of their blend
+    /// The `BGR10_XR`, `BGRA10_XR` and `RGB10A8_2P_XR10` attachments whose `float` or `half`
+    /// output each return stores as the codes' fractions, or the corrected source of their blend
     /// (`extended_unorm_color::encode`).
     pub extended_unorm: BTreeMap<u32, crate::pipeline::lower_inputs::ExtendedUnormColor>,
+    /// The `RGB10A8_2P_XR10` and `BGR10_XR` attachments whose RGB blend is computed in the
+    /// fragment shader over ordered in-place input attachment reads
+    /// (`extended_unorm_color::ShaderBlend`), leaving Vulkan's color-plane blend off.
+    pub extended_unorm_shader_blends: BTreeMap<u32, extended_unorm_color::ShaderBlend>,
     /// The word attachments whose `float` or `half` output each return stores as the word Metal
     /// stores (`word_color::encode`), with each word's layout.
     pub words_written: BTreeMap<u32, crate::metal::format::WordAttachment>,
@@ -2429,7 +2433,9 @@ fn output_part(
         ) {
             (Some(w), _, _) => word_color::encode(fb, w, (o.link.form, part))?,
             (None, Some(e), _) => extended_color::encode(fb, e, o.link.form, part)?,
-            (None, None, Some(e)) => extended_unorm_color::encode(fb, e, o.link.form, part)?,
+            (None, None, Some(e)) => {
+                extended_unorm_color::encode(cx, fb, color, e, o.link.form, part)?
+            }
             (None, None, None) => color_write::round(cx, fb, color, o.link.form, part)?,
         },
         None => part,

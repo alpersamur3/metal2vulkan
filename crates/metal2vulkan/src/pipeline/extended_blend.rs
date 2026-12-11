@@ -308,6 +308,77 @@ pub(crate) fn covered(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
     reads(pf, b, false).is_some()
 }
 
+/// Whether `f` is a blend factor shader-emulated extended-range blending evaluates in the
+/// fragment shader (every factor reading only source or destination channels, no blend-constant
+/// push field or second dual-source output).
+fn shader_blend_factor(f: BlendFactor) -> bool {
+    use BlendFactor as F;
+    matches!(
+        f,
+        F::Zero
+            | F::One
+            | F::SourceColor
+            | F::OneMinusSourceColor
+            | F::SourceAlpha
+            | F::OneMinusSourceAlpha
+            | F::DestinationColor
+            | F::OneMinusDestinationColor
+            | F::DestinationAlpha
+            | F::OneMinusDestinationAlpha
+            | F::SourceAlphaSaturated
+    )
+}
+
+/// Whether an attachment of `pf` (`RGB10A8_2P_XR10` or `BGR10_XR`, whose image holds identity
+/// RGB channels in `A2R10G10B10_UNORM_PACK32` and is readable in place through an ordered input
+/// attachment) can lower Metal's RGB blend `b` in the fragment shader when fixed-function Vulkan
+/// blending does not cover it (`!covered(pf, b)`). `RGB10A8_2P_XR10`'s alpha plane still blends
+/// natively through [`plane_blend`].
+pub(crate) fn shader_blend_supported(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
+    if !matches!(pf, PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR) {
+        return false;
+    }
+    if covered(pf, b) {
+        return false;
+    }
+    if b.rgb_operation == BlendOperation::Unspecialized {
+        return false;
+    }
+    if planes(pf) {
+        let bad_alpha = |f| {
+            matches!(
+                f,
+                BlendFactor::Source1Color
+                    | BlendFactor::OneMinusSource1Color
+                    | BlendFactor::Source1Alpha
+                    | BlendFactor::OneMinusSource1Alpha
+                    | BlendFactor::Unspecialized
+            )
+        };
+        if b.alpha_operation == BlendOperation::Unspecialized
+            || (weighs(b.alpha_operation)
+                && (bad_alpha(b.source_alpha) || bad_alpha(b.destination_alpha)))
+        {
+            return false;
+        }
+    }
+    !weighs(b.rgb_operation)
+        || (shader_blend_factor(b.source_rgb) && shader_blend_factor(b.destination_rgb))
+}
+
+/// Whether a shader-emulated RGB blend `b` reads the destination's alpha (`RGB10A8_2P_XR10`'s
+/// second plane).
+pub(crate) fn shader_blend_needs_dst_alpha(b: &ExtendedUnormBlend) -> bool {
+    use BlendFactor as F;
+    let uses = |f| {
+        matches!(
+            f,
+            F::DestinationAlpha | F::OneMinusDestinationAlpha | F::SourceAlphaSaturated
+        )
+    };
+    weighs(b.rgb_operation) && (uses(b.source_rgb) || uses(b.destination_rgb))
+}
+
 /// The value of `X`, the source term the function writes ([`window_holds`]), of Metal's source
 /// factor `src`, destination factor `dst` and operation `op` in a term of the color (`alpha`
 /// false) or the alpha at an attachment of `pf`, for the clamped source `(s, a)` ([`factor_value`])

@@ -3765,7 +3765,9 @@ impl RenderCommandEncoder {
         // the pass, with no barrier from the program: after a draw of the pass, a draw that reads
         // one pays the barrier a memory barrier owes, through the feedback loop, and without it
         // copies again what it reads of what the earlier draws left out of date in the shadow.
-        if !draws.fetched.is_empty() && self.drew {
+        if (!draws.fetched.is_empty() || (self.own_inputs() && !draws.in_place_colors.is_empty()))
+            && self.drew
+        {
             (self.owed, self.in_place_owed) = (true, true);
             let fetched: Vec<u32> = (draws.fetched.iter())
                 .filter_map(|&color| self.pass.colors.get(color as usize)?.as_ref())
@@ -3853,11 +3855,17 @@ impl RenderCommandEncoder {
         // The content's `VkPipeline` of its pass's form (`crate::render_pass`): a pass of the no
         // inputs form binds no set 3, its pipeline reading every attachment by the copy form.
         let own_inputs = self.own_inputs();
+        if !own_inputs && draws.needs_own_inputs {
+            return Err(Error::Unsupported(Gap::Draw {
+                kind: DrawKind::FetchedAttachment,
+            }));
+        }
         let pipeline = compiled.pipeline(topology, self.raster, words, own_inputs)?;
         let discards = compiled.discards();
         let writes_memory = draws.writes_memory;
         let planes = draws.planes;
         let inputs = draws.inputs && own_inputs;
+        let in_place_colors = !draws.in_place_colors.is_empty();
         let building = (self.building.as_ref())
             .expect("an encoder holds its command buffer's recording until it ends");
         // An execution's shape and its preprocess region, before anything is recorded.
@@ -3928,7 +3936,7 @@ impl RenderCommandEncoder {
                 self.overs_after(commands);
             }
         }
-        if self.in_place.reads() {
+        if self.in_place.reads() || (inputs && in_place_colors) {
             self.in_place_ordered();
         }
         if inputs {

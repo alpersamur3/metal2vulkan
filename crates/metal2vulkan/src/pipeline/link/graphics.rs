@@ -408,13 +408,57 @@ pub fn graphics_state(
                     // blend of the codes with a source factor of one (`pipeline::extended_blend`).
                     if metal::format::extended_unorm(a.pixel_format) {
                         use vk::ColorComponentFlags as C;
-                        let written_here = written.contains(&(index as u32));
+                        let color = index as u32;
+                        let written_here = written.contains(&color);
                         let first_alpha = crate::pipeline::extended_blend::bgr10_uses_first_alpha(
-                            index as u32,
+                            color,
                             &r.color_attachments,
                             p,
                         );
+                        let ordered_shader_blend = written_here
+                            && color_writes::extended_unorm_blended(a)
+                            && fs.is_some_and(|f| {
+                                let b = crate::pipeline::lower_inputs::ExtendedUnormBlend::of(a);
+                                if !crate::pipeline::extended_blend::shader_blend_supported(
+                                    a.pixel_format,
+                                    &b,
+                                ) || !p.fields().enabled.features.contains(
+                                    &crate::device::requirements::VkFeature::RasterizationOrderColorAttachmentAccess,
+                                ) {
+                                    return false;
+                                }
+                                let has_input = |slot: u32| {
+                                    f.descriptors.iter().any(|desc| {
+                                        desc.slot.kind
+                                            == crate::pipeline::sym::ResourceKind::InputAttachment(
+                                                slot,
+                                            )
+                                    })
+                                };
+                                if !f.in_place_colors.contains(&color) || !has_input(color) {
+                                    return false;
+                                }
+                                if metal::format::second_plane(a.pixel_format).is_some()
+                                    && crate::pipeline::extended_blend::shader_blend_needs_dst_alpha(
+                                        &b,
+                                    )
+                                {
+                                    let Some(plane) = f
+                                        .io
+                                        .extended_unorm_colors
+                                        .get(&color)
+                                        .and_then(|e| e.plane)
+                                    else {
+                                        return false;
+                                    };
+                                    if !has_input(plane) {
+                                        return false;
+                                    }
+                                }
+                                true
+                            });
                         let blend = match written_here && color_writes::extended_unorm_blended(a) {
+                            true if ordered_shader_blend => None,
                             true => crate::pipeline::extended_blend::extended_blend_for(
                                 a,
                                 first_alpha,
@@ -608,13 +652,18 @@ pub fn graphics_state(
         None => None,
     };
     let textured = textured_fetches(r, fs)?;
+    let reads_input = fs.is_some_and(|f| {
+        f.descriptors
+            .iter()
+            .any(|d| matches!(d.slot.kind, crate::pipeline::sym::ResourceKind::InputAttachment(_)))
+    });
     let rasterization_samples = samples(r.raster_sample_count)?;
-    // A fetched attachment is read at the invocation's own
+    // A fetched attachment or input attachment is read at the invocation's own
     // sample by a stage compiled for a multisampled pipeline, and at the pixel by one compiled
     // for one sample (see the module docs): a stage compiled for the other kind declares an image
     // of the wrong sample count.
     if let Some(fs) = fs {
-        if textured && fs.io.multisampled != (r.raster_sample_count > 1) {
+        if (textured || reads_input) && fs.io.multisampled != (r.raster_sample_count > 1) {
             return Err(Error::NeedsInput(RuntimeInput::Multisampled));
         }
     }
