@@ -30,7 +30,7 @@ use crate::pipeline::relocate::relocate;
 use crate::pipeline::stage_io::{Interpolation, IoNumeric, IoRole, IoType, StageBuiltin};
 use crate::pipeline::testing::{
     compile, compile_kept, compile_with, engine_dir, fragment_inputs, llvm_assemble, profile,
-    profile_without, AssembleError,
+    profile_adding, profile_without, AssembleError,
 };
 use crate::spirv::ir::{BinOp, ConstKind, Constant, Contraction, Inst, TypedModule, ValueOrigin};
 use crate::spirv::testing::check_words_valid;
@@ -212,12 +212,12 @@ fn a_fragment_primitive_id_takes_the_enabled_alternative() {
     validate(&a, &floor);
 }
 
-/// Fragment `Layer` and `ViewportIndex` inputs take their enabled alternatives. The floor declares
-/// both, through `shaderOutputLayer` and `shaderOutputViewportIndex` (profiles with `multiViewport`
-/// take `MultiViewport`). Below it, without the viewport index's two, no stage can have written the
-/// viewport index and the function reads it as 0, Metal's value with no vertex write
-/// (`StageIo::zero_indices`); without `shaderOutputLayer` too, it reads both as 0 and declares
-/// neither.
+/// Fragment `Layer` and `ViewportIndex` inputs take their enabled alternatives. The floor with
+/// `shaderOutputViewportIndex`, which it leaves optional, declares both, through `shaderOutputLayer`
+/// and `shaderOutputViewportIndex` (profiles with `multiViewport` take `MultiViewport`). The floor
+/// itself, without the viewport index's two, has no stage that can have written the viewport index
+/// and the function reads it as 0, Metal's value with no vertex write (`StageIo::zero_indices`);
+/// without `shaderOutputLayer` too, it reads both as 0 and declares neither.
 #[test]
 fn fragment_layer_and_viewport_inputs_take_the_enabled_alternatives() {
     let Some(bc) = fixture() else { return };
@@ -226,7 +226,11 @@ fn fragment_layer_and_viewport_inputs_take_the_enabled_alternatives() {
         ("lavapipe", [Cap::Geometry, Cap::MultiViewport]),
         ("runtime-floor", [Cap::ShaderLayer, Cap::ShaderViewportIndex]),
     ] {
-        let p = prof(stem);
+        let p = match stem {
+            "runtime-floor" => profile_adding(stem, &[F::ShaderOutputViewportIndex])
+                .expect("the floor with the viewport index"),
+            _ => prof(stem),
+        };
         let a = compile(&bc, "tail_fragment_layer", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
         for cap in caps {
             assert!(
@@ -238,7 +242,7 @@ fn fragment_layer_and_viewport_inputs_take_the_enabled_alternatives() {
         validate(&a, &p);
     }
     let viewport = [F::ShaderOutputViewportIndex, F::MultiViewport];
-    let floor = profile_without("runtime-floor", &viewport).expect("below the runtime's floor");
+    let floor = profile_without("runtime-floor", &viewport).expect("the runtime's floor");
     let a = compile(&bc, "tail_fragment_layer", &floor).expect("floor");
     let io = &a.interface.io;
     assert_eq!(io.zero_indices, [StageBuiltin::ViewportIndex]);

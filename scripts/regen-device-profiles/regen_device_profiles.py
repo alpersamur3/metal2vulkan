@@ -136,7 +136,7 @@ RUNTIME_FLOOR = {
             "shaderInt8", "storageBuffer8BitAccess", "scalarBlockLayout",
             "uniformBufferStandardLayout", "vulkanMemoryModel", "vulkanMemoryModelDeviceScope",
             "shaderSubgroupExtendedTypes", "timelineSemaphore", "hostQueryReset",
-            "shaderOutputLayer", "shaderOutputViewportIndex")},
+            "shaderOutputLayer")},
         "VkPhysicalDeviceVulkan13Features": {member: True for member in (
             "subgroupSizeControl", "computeFullSubgroups", "robustImageAccess",
             "shaderDemoteToHelperInvocation", "shaderTerminateInvocation",

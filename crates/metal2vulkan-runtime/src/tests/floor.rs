@@ -14,6 +14,7 @@ use crate::floor::{
     OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY,
     PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY, SHARED_MEMORY,
     STEP_RATES, TESS_POINT_SIZES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION, VERTEX_STORES,
+    VIEWPORT_INDEX,
 };
 use ash::vk;
 use std::collections::BTreeSet;
@@ -91,7 +92,6 @@ pub(super) fn at_the_floor() -> Queried {
     features.core.depth_clamp = vk::TRUE;
     features.core.large_points = vk::TRUE;
     features.vulkan12.shader_output_layer = vk::TRUE;
-    features.vulkan12.shader_output_viewport_index = vk::TRUE;
     features.core.shader_int16 = vk::TRUE;
     features.vulkan12.shader_int8 = vk::TRUE;
     features.vulkan11.storage_buffer16_bit_access = vk::TRUE;
@@ -445,6 +445,7 @@ fn a_device_at_the_floor_is_above_it() {
         .chain(CLIP_DISTANCES)
         .chain(TESS_POINT_SIZES)
         .chain(MULTI_VIEWPORTS)
+        .chain(VIEWPORT_INDEX)
         .chain(VERTEX_STORES)
         .chain(QUAD_CONTROL)
         .chain(PIXEL_INTERLOCK)
@@ -454,7 +455,6 @@ fn a_device_at_the_floor_is_above_it() {
     }
     assert_eq!(enabled.core.geometry_shader, vk::FALSE);
     assert_eq!(enabled.vulkan11.storage_input_output16, vk::FALSE);
-    assert_eq!(enabled.vulkan12.shader_output_viewport_index, vk::TRUE);
     assert_eq!(enabled.vulkan12.shader_output_layer, vk::TRUE);
     assert_eq!(enabled.vulkan13.robust_image_access, vk::TRUE);
     assert_eq!(enabled.core.independent_blend, vk::TRUE);
@@ -522,7 +522,7 @@ fn each_missing_feature_is_named() {
     const CORE: &str = "VkPhysicalDeviceFeatures";
     const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
     type Clear = fn(&mut Features);
-    let cases: [(Clear, Missing); 62] = [
+    let cases: [(Clear, Missing); 61] = [
         (
             |f| f.vulkan12.buffer_device_address = vk::FALSE,
             feature(V12, "bufferDeviceAddress"),
@@ -779,10 +779,6 @@ fn each_missing_feature_is_named() {
         (
             |f| f.vulkan12.shader_output_layer = vk::FALSE,
             feature(V12, "shaderOutputLayer"),
-        ),
-        (
-            |f| f.vulkan12.shader_output_viewport_index = vk::FALSE,
-            feature(V12, "shaderOutputViewportIndex"),
         ),
         (
             |f| f.core.large_points = vk::FALSE,
@@ -1625,6 +1621,23 @@ fn the_fill_mode_feature_is_enabled_where_reported() {
         .contains(&VkFeature::FillModeNonSolid));
 }
 
+/// A device without `shaderOutputViewportIndex` is above the floor, and neither it nor the
+/// translator's description is given the feature: with `multiViewport` the translator refuses a
+/// vertex function's `[[viewport_array_index]]` there (`Feature::ShaderOutputViewportIndex`), and
+/// without it the function stores no index.
+#[test]
+fn a_device_without_the_viewport_index_output_meets_the_floor() {
+    use crate::floor::shader_enables;
+    use metal2vulkan::device::VkFeature;
+    let mut device = at_the_floor();
+    device.features.vulkan12.shader_output_viewport_index = vk::FALSE;
+    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    assert_eq!(capabilities.features.vulkan12.shader_output_viewport_index, vk::FALSE);
+    assert!(!shader_enables(&capabilities)
+        .features
+        .contains(&VkFeature::ShaderOutputViewportIndex));
+}
+
 /// A device without `alphaToOne` is above the floor, and neither it nor the translator's
 /// description is given the feature, so the translator refuses `alphaToOneEnabled` there
 /// (`Feature::AlphaToOne`); a device that reports it is given it, and the translator sees it.
@@ -2249,6 +2262,10 @@ fn the_readme_states_the_floor() {
             MULTI_VIEWPORTS,
         ),
         (
+            ["Viewport-index feature", "Structure", "Used for"],
+            VIEWPORT_INDEX,
+        ),
+        (
             ["Vertex-store feature", "Structure", "Used for"],
             VERTEX_STORES,
         ),
@@ -2716,15 +2733,15 @@ fn a_device_that_does_not_calibrate_the_host_clock_is_above_the_floor_without_th
 }
 
 /// Each of the optional stage and viewport features (`CLIP_DISTANCES`, `TESS_POINT_SIZES`,
-/// `MULTI_VIEWPORTS`, `VERTEX_STORES`) is omitted at the floor and enabled (and forwarded to the
-/// translator) when the device reports it.
+/// `MULTI_VIEWPORTS`, `VIEWPORT_INDEX`, `VERTEX_STORES`) is omitted at the floor and enabled (and
+/// forwarded to the translator) when the device reports it.
 #[test]
 fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
     use crate::floor::shader_enables;
     use metal2vulkan::device::VkFeature;
 
     type Set = fn(&mut Features);
-    let cases: [(Set, &[crate::floor::Feature], VkFeature); 4] = [
+    let cases: [(Set, &[crate::floor::Feature], VkFeature); 5] = [
         (
             |f| f.core.shader_clip_distance = vk::TRUE,
             CLIP_DISTANCES,
@@ -2739,6 +2756,11 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
             |f| f.core.multi_viewport = vk::TRUE,
             MULTI_VIEWPORTS,
             VkFeature::MultiViewport,
+        ),
+        (
+            |f| f.vulkan12.shader_output_viewport_index = vk::TRUE,
+            VIEWPORT_INDEX,
+            VkFeature::ShaderOutputViewportIndex,
         ),
         (
             |f| f.core.vertex_pipeline_stores_and_atomics = vk::TRUE,

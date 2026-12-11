@@ -697,10 +697,7 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // output (written 0 for an index at or past the pass's length), in every pass. Every venue's
     // driver reports it.
     feature!(vulkan12.shader_output_layer => ShaderOutputLayer),
-    // A vertex function's `[[viewport_array_index]]`: one form, its `ViewportIndex` output
-    // (written 0 for an index at or past the encoder's viewport count). Every venue's driver
-    // reports it.
-    feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex),
+    // A vertex function's `[[viewport_array_index]]` needs `shaderOutputViewportIndex`: VIEWPORT_INDEX.
     // A point drawn at the size its vertex function writes, up to the device's `pointSizeRange`:
     // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
     // of every device.
@@ -874,6 +871,15 @@ pub(crate) const TESS_POINT_SIZES: &[Feature] = &[feature!(
 /// second form.
 pub(crate) const MULTI_VIEWPORTS: &[Feature] = &[feature!(core.multi_viewport => MultiViewport)];
 
+/// The feature device creation enables where the device reports it, for a vertex function's
+/// `[[viewport_array_index]]`, which the translator builds in one form, its `ViewportIndex` output
+/// (written 0 for an index at or past the encoder's viewport count). Without it, a device with
+/// `multiViewport` refuses the function (`Feature::ShaderOutputViewportIndex`), and one without
+/// stores no index, its one viewport drawn. No answer chooses a second form. Optional in Vulkan
+/// 1.2, and not reported by PowerVR's C-Series driver (iDroid).
+pub(crate) const VIEWPORT_INDEX: &[Feature] =
+    &[feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex)];
+
 /// The feature device creation enables where the device reports it, for a vertex or
 /// post-tessellation vertex function's writes and atomics on device memory, which the translator
 /// refuses on a device without it (`Feature::StageStoresAndAtomics`). No answer chooses a second
@@ -1007,6 +1013,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
     CLIP_DISTANCES,
     TESS_POINT_SIZES,
     MULTI_VIEWPORTS,
+    VIEWPORT_INDEX,
     VERTEX_STORES,
     QUAD_CONTROL,
     PIXEL_INTERLOCK,
@@ -1656,6 +1663,7 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
         .chain(CLIP_DISTANCES)
         .chain(TESS_POINT_SIZES)
         .chain(MULTI_VIEWPORTS)
+        .chain(VIEWPORT_INDEX)
         .chain(VERTEX_STORES)
         .chain(QUAD_CONTROL)
         .chain(PIXEL_INTERLOCK)

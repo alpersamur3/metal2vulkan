@@ -5976,12 +5976,13 @@ cache is answered compile-required on both.
   `setScissorRects:count:`, 1 to 16 each, recorded with their count (`vkCmdSetViewportWithCount`,
   `vkCmdSetScissorWithCount`, so no pipeline is made for a count). A vertex function's
   `[[viewport_array_index]]` selects a viewport per primitive: the translator stores it to
-  `ViewportIndex` (Floor: `multiViewport`, `shaderOutputViewportIndex`), 0 for an index at or past
-  the encoder's count, which a draw pushes, as Metal draws it through viewport 0. A draw of any
-  other function draws through viewport 0. Vulkan takes as many scissors as viewports: each
-  viewport's is the rectangle of its index, the one rectangle where one is set, and none past
-  the rectangles set where several are, each cut to the pixels its viewport covers. The index is
-  stored as the function writes it, as a layer index is (Layered rendering, below).
+  `ViewportIndex` (Multiple viewports: `multiViewport`; Viewport index:
+  `shaderOutputViewportIndex`), 0 for an index at or past the encoder's count, which a draw
+  pushes, as Metal draws it through viewport 0. A draw of any other function draws through
+  viewport 0. Vulkan takes as many scissors as viewports: each viewport's is the rectangle of its
+  index, the one rectangle where one is set, and none past the rectangles set where several are,
+  each cut to the pixels its viewport covers. The index is stored as the function writes it, as a
+  layer index is (Layered rendering, below).
 - A draw may read an attachment of its own pass through a texture, as Metal reads a render
   target (Floor, Attachment reads): through the attachment feedback loop where the device has it,
   else through a copy. The texture reaches the
@@ -7218,7 +7219,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
 | `depthClamp` | `VkPhysicalDeviceFeatures` | the depth clip mode `Clamp` (`set_depth_clip_mode`), a pipeline's depth clamp, the device's own; Vulkan 1.4 and Roadmap 2022 require it |
 | `tessellationShader` | `VkPhysicalDeviceFeatures` | a post-tessellation vertex function's patches, drawn through the device's tessellator |
 | `shaderOutputLayer` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[render_target_array_index]]`, stored to `Layer` in every pass; every venue's driver reports it (RADV on the 780M, the RX 550 and the RX 7900 XTX, NVIDIA's on the RTX 3090 and RTX 2080, lavapipe, KosmicKrisp on the M3 Max, and the UHD 630's Windows driver, a Vulkan 1.3 device) |
-| `shaderOutputViewportIndex` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[viewport_array_index]]`, stored to `ViewportIndex`; every venue's driver reports it |
 | `largePoints` | `VkPhysicalDeviceFeatures` | a draw of points at the `[[point_size]]` its vertex function writes, up to the device's `pointSizeRange`; without it a device draws only points of size 1.0; Vulkan 1.4 and Roadmap 2022 require it |
 | `dualSrcBlend` | `VkPhysicalDeviceFeatures` | a fragment function's second output for colour attachment 0 (`[[color(0), index(1)]]`) as the blend's second source (`Source1Color`, `Source1Alpha` and their complements) |
 | `sampleRateShading` | `VkPhysicalDeviceFeatures` | a fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, run once per covered sample as Metal runs it; Vulkan 1.4 requires it |
@@ -7345,6 +7345,19 @@ it and the encoder accepts up to 16 viewports and scissors; elsewhere `set_viewp
 | Multi-viewport feature | Structure | Used for |
 |---|---|---|
 | `multiViewport` | `VkPhysicalDeviceFeatures` | several viewports and scissor rectangles (`set_viewports`, `set_scissor_rects`) |
+
+### Viewport index
+
+A vertex function's `[[viewport_array_index]]` has one form, its `ViewportIndex` output. Where the
+device reports the feature below, device creation enables it and the translator builds the
+function. Elsewhere, on a device with `multiViewport`, the translator refuses the function at
+creation (`Feature::ShaderOutputViewportIndex`); on one without it, a draw has one viewport, and
+the function stores no index. Vulkan 1.2 makes the feature optional, and PowerVR's C-Series driver
+(26.1, on Android) does not report it.
+
+| Viewport-index feature | Structure | Used for |
+|---|---|---|
+| `shaderOutputViewportIndex` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[viewport_array_index]]`, stored to `ViewportIndex` |
 
 ### Vertex pipeline stores
 

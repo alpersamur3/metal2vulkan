@@ -20,6 +20,31 @@ mod on_device {
     };
     use metal2vulkan_devtools::engine_dir;
 
+    /// Whether `device` takes `rt6_select`: a device with `multiViewport` but without
+    /// `shaderOutputViewportIndex` (`crate::floor::VIEWPORT_INDEX`), as PowerVR's C-Series, has
+    /// the state refused, naming the feature, and the test ends there.
+    fn selects(name: &str, device: &crate::Device, d: &RenderPipelineDescriptor) -> bool {
+        let index = (device.core().translator.profile().enabled().features)
+            .contains(&metal2vulkan::device::VkFeature::ShaderOutputViewportIndex);
+        if index || !device.core().multi_viewport {
+            return true;
+        }
+        match device.new_render_pipeline_state(d, crate::tests::no_constexpr_samplers) {
+            Err(Error::Translation {
+                error: metal2vulkan::error::Error::Unsupported(u),
+                ..
+            }) if matches!(&u.needs, metal2vulkan::error::Needs::AnyOf(alternatives)
+                if alternatives.iter().flatten().any(|c| matches!(c,
+                    metal2vulkan::error::Capability::Feature(
+                        metal2vulkan::device::VkFeature::ShaderOutputViewportIndex)))) =>
+            {
+                println!("{name}: multiViewport without shaderOutputViewportIndex; refused");
+                false
+            }
+            other => panic!("{name}: {:?}", other.map(|_| ())),
+        }
+    }
+
     /// The viewport over columns `[x, x + width)` of the target, every row, depth `[0, 1]`.
     fn columns(x: u32, width: u32) -> Viewport {
         Viewport {
@@ -46,6 +71,9 @@ mod on_device {
         d.fragment = Some(function("rt6_viewport_read"));
         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
         each_device("viewports", |name, _, device| {
+            if !selects(name, &device, &d) {
+                return;
+            }
             let state = state(name, &device, &d);
             let color = target(
                 &device,
@@ -149,6 +177,9 @@ mod on_device {
         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
         d.depth_format = Some(PixelFormat::Depth32Float);
         each_device("viewport_depths", |name, _, device| {
+            if !selects(name, &device, &d) {
+                return;
+            }
             let state = state(name, &device, &d);
             let color = target(
                 &device,

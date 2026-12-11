@@ -62,6 +62,20 @@ fn device(stem: &str, withheld: &[F]) -> Device {
     Device::from_queries(desc).expect("device")
 }
 
+/// The runtime's floor with `shaderOutputViewportIndex` (which the floor leaves optional, as it
+/// does `multiViewport`), without `withheld`: a floor device that stores both indices.
+fn floor_with_viewport_index(withheld: &[F]) -> Device {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../metal2vulkan-validation/profiles/runtime-floor.json");
+    let text = std::fs::read_to_string(path).expect("profile");
+    let mut desc = DeviceDescription::from_khronos_json(&text, None).expect("description");
+    desc.features.insert(F::ShaderOutputViewportIndex);
+    for f in withheld {
+        desc.features.remove(f);
+    }
+    Device::from_queries(desc).expect("device")
+}
+
 /// A render pipeline of `vertex` and `fragment` from `bc`, drawing into one color of `format`.
 fn render(
     bc: &[u8],
@@ -259,7 +273,10 @@ fn indices_are_stored_as_the_vertex_function_writes_them() {
             "lavapipe without geometryShader",
             device("lavapipe", &[F::GeometryShader]),
         ),
-        ("runtime-floor", device("runtime-floor", &[])),
+        (
+            "runtime-floor with shaderOutputViewportIndex",
+            floor_with_viewport_index(&[]),
+        ),
     ] {
         for (d, bc, entries) in &pipelines {
             for &entry in *entries {
@@ -286,9 +303,9 @@ fn indices_are_stored_as_the_vertex_function_writes_them() {
     }
     let (d, _, _) = &pipelines[0];
     layered(
-        device("runtime-floor", &[F::ShaderOutputLayer]).compile_render_pipeline(d, &budget),
+        floor_with_viewport_index(&[F::ShaderOutputLayer]).compile_render_pipeline(d, &budget),
         needs(F::ShaderOutputLayer),
-        "runtime-floor without shaderOutputLayer",
+        "runtime-floor with shaderOutputViewportIndex, without shaderOutputLayer",
     );
 }
 
@@ -310,7 +327,10 @@ fn indices_a_vertex_function_never_writes_are_stored_as_zero() {
     );
     for (stem, dev) in [
         ("lavapipe", device("lavapipe", &[])),
-        ("runtime-floor", device("runtime-floor", &[])),
+        (
+            "runtime-floor with shaderOutputViewportIndex",
+            floor_with_viewport_index(&[]),
+        ),
     ] {
         let a =
             compile(&bc, "rt6_unwritten", dev.profile()).unwrap_or_else(|e| panic!("{stem}: {e}"));

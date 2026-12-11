@@ -129,6 +129,18 @@ pub fn profile_without(
     Ok(dev.profile().clone())
 }
 
+/// Committed profile `stem` with `features` besides its own: a floor device with a feature the
+/// runtime's floor leaves optional, for one.
+pub fn profile_adding(
+    stem: &str,
+    features: &[crate::device::requirements::VkFeature],
+) -> Result<DeviceProfile, String> {
+    let mut desc = description(stem)?;
+    desc.features.extend(features.iter().copied());
+    let dev = Device::from_queries(desc).map_err(|e| format!("{stem}: {e}"))?;
+    Ok(dev.profile().clone())
+}
+
 /// Committed profile `stem` with `storage` storage buffers a stage
 /// (`maxPerStageDescriptorStorageBuffers`).
 pub fn profile_with_storage_buffers(stem: &str, storage: u32) -> Result<DeviceProfile, String> {
