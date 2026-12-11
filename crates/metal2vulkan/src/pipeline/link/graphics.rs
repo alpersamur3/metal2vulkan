@@ -228,6 +228,7 @@ fn textured_fetches(r: &RenderLinkInputs, fs: Option<&StageInterface>) -> Result
         if metal::format::rotated_channels(pf)
             || metal::format::ycbcr_renders(pf)
             || metal::format::ycbcr_pass_refused(pf)
+            || metal::format::packed_codes(pf)
         {
             let refused = Unsupported::not_implemented(Feature::Format);
             return Err(refused.at_attachment(Attachment::Color(color)).into());

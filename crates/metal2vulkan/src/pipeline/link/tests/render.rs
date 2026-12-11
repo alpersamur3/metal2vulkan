@@ -2388,6 +2388,52 @@ fn the_graphics_state_masks_the_colors_the_fragment_function_writes() {
     assert_eq!(outputs(None), 0, "no fragment function");
 }
 
+/// `R10Unorm_PACKED` (588) and `RG10Unorm_PACKED` (589) compile render pipelines as
+/// pass-refused color attachments (`FormatEmulation::PackedPassRefused`, tiann/iDroid#193/#430):
+/// 1-component outputs satisfy `R10Unorm_PACKED`, 2-component outputs satisfy `RG10Unorm_PACKED`
+/// (and 4-component outputs satisfy either), blended or unblended, while a 1-component output to
+/// `RG10Unorm_PACKED` is rejected as an invalid descriptor and `input_attachments` leaves both out.
+#[test]
+fn packed_ten_bit_attachments_link_render_pipelines() {
+    use crate::pipeline::descriptor::ColorAttachmentDescriptor;
+    let p = profile("lavapipe");
+    let va = artifact(iface(Stage::Vertex, vec![], vec![]), None);
+    let f1 = io_ty(IoNumeric::Float, 1);
+    let f2 = io_ty(IoNumeric::Float, 2);
+    let f4 = io_ty(IoNumeric::Float, 4);
+
+    for (pf, ok_components) in [
+        (PixelFormat::R10UnormPACKED, vec![1u8, 4]),
+        (PixelFormat::RG10UnormPACKED, vec![2u8, 4]),
+    ] {
+        let mut att = ColorAttachmentDescriptor::new(pf);
+        att.blending_enabled = true;
+        let mut r = RenderLinkInputs::new();
+        r.color_attachments[0] = Some(att);
+        let inputs = LinkInputs::Render(Box::new(r));
+        for comp in ok_components {
+            let ty = match comp {
+                1 => f1,
+                2 => f2,
+                _ => f4,
+            };
+            let fa = io_stage(Stage::Fragment, stage_io(vec![], vec![color(0, 0, ty)]));
+            let linked = link(&[&va, &fa], &inputs, &p).expect("packed attachment links");
+            let graphics = linked.graphics.expect("graphics");
+            assert_eq!(graphics.color_attachments.len(), 1);
+        }
+    }
+
+    let mut r = RenderLinkInputs::new();
+    r.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RG10UnormPACKED));
+    let inputs = LinkInputs::Render(Box::new(r));
+    let too_narrow = io_stage(Stage::Fragment, stage_io(vec![], vec![color(0, 0, f1)]));
+    assert!(matches!(
+        link(&[&va, &too_narrow], &inputs, &p),
+        Err(Error::InvalidDescriptor(_))
+    ));
+}
+
 /// Refusal `u` tied to render pipeline attachment `attachment`, as link refuses that
 /// attachment's state.
 fn tied(u: Unsupported, attachment: Attachment) -> Error {

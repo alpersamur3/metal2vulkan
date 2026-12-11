@@ -519,7 +519,8 @@ pub(crate) fn input_attachments(
             let pf = c.as_ref()?.pixel_format;
             let held_otherwise = words.contains_key(&(i as u32))
                 || metal::format::ExtendedRange::of(pf).is_some()
-                || metal::format::ycbcr_format(pf).is_some();
+                || metal::format::ycbcr_format(pf).is_some()
+                || metal::format::packed_codes(pf);
             match held_otherwise {
                 true => None,
                 false => Some((i as u32, metal::format::sampled_type(pf)?)),
