@@ -1547,7 +1547,9 @@ declare void @air.store.device_coherent.i32.p1i32(i32, ptr addrspace(1))
 /// that binds the kernel's buffer, the function keeps `GLSL450` and every storage buffer and
 /// storage image is `Coherent` (the interlock's check); on one that reaches the buffer at its
 /// device address, which no decoration covers, it is refused ([`refused_coherence`]). The same
-/// kernel with a plain store keeps `GLSL450` and plain texel operands on every profile. The
+/// kernel with a plain store keeps `GLSL450` and plain texel operands, but where its read and
+/// written image is volatile and the profile has the model (`sync::memory_model::volatile_images`):
+/// there its texels carry `NonPrivateTexel` and `VolatileTexel`, and no `MakeTexel*`. The
 /// runtime's `coherent_texels` test runs such a kernel on each device.
 #[test]
 fn a_coherent_access_beside_a_storage_image_orders_its_texels() {
@@ -1606,7 +1608,10 @@ fn a_coherent_access_beside_a_storage_image_orders_its_texels() {
         link_and_validate(&a, prof).unwrap_or_else(|e| panic!("{stem}: plain: L3: {e}"));
         let plain_texels = texels(&plain, prof);
         assert!(
-            plain_texels.len() >= 2 && plain_texels.iter().all(|m| !m.non_private()),
+            plain_texels.len() >= 2
+                && plain_texels.iter().all(|m| m.made_scope().is_none()
+                    && m.non_private() == m.volatile()
+                    && (!m.volatile() || vulkan)),
             "{stem}: plain: {plain_texels:?}"
         );
         if !vulkan && !prof.binds_kernel_buffers() {

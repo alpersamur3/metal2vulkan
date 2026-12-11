@@ -1259,6 +1259,9 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
             s.volatile = volatile;
         }
     }
+    if !volatile_classes.is_empty() {
+        crate::lower::sync::memory_model::volatile_images(cx);
+    }
     cx.facts.extend(facts);
     cx.push.extend(push);
     // A slot's texture is the element of the set-1 array of its declaration's class
