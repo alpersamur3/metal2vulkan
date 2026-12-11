@@ -1117,7 +1117,6 @@
     },
     "m2v_runtime_floor": {
       "extensions": {
-        "VK_KHR_swapchain": 1,
         "VK_EXT_line_rasterization": 1
       },
       "features": {

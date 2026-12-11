@@ -16,18 +16,22 @@ use std::fmt;
 /// device.
 pub const VERSION: u32 = vk::API_VERSION_1_3;
 
-/// No Metal counterpart: the instance extensions the runtime requires: presenting goes through a
-/// swapchain on the runtime's own device.
-pub const INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::surface::NAME];
+/// The instance extensions the runtime requires: presenting goes through a swapchain on the
+/// runtime's own device.
+pub const INSTANCE_EXTENSIONS: &[&CStr] = &[];
 
-/// No Metal counterpart: the instance extensions instance creation enables where the loader offers
-/// them: the listing of portability devices, which the floor then checks as it checks any device.
-pub const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::portability_enumeration::NAME];
+/// The instance extensions instance creation enables where the loader offers them: the listing of
+/// portability devices, which the floor then checks as it checks any device.
+pub const OPTIONAL_INSTANCE_EXTENSIONS: &[&CStr] = &[
+    ash::khr::portability_enumeration::NAME,
+    // Presenting: a driver built with no window system (Turnip on iOS) lists neither it nor the
+    // swapchain; the runtime calls neither, a consumer that presents through a swapchain does.
+    ash::khr::surface::NAME,
+];
 
 /// The device extensions the runtime requires and device creation enables: presenting and lines drawn
 /// by Bresenham's rule, Metal's (`VK_EXT_line_rasterization`'s `bresenhamLines`).
 pub const DEVICE_EXTENSIONS: &[&CStr] = &[
-    ash::khr::swapchain::NAME,
     ash::ext::line_rasterization::NAME,
 ];
 
@@ -75,6 +79,8 @@ pub const TIME_DOMAINS: [vk::TimeDomainKHR; 2] =
 /// hold them ([`Device::programmable_sample_positions_supported`](crate::Device::programmable_sample_positions_supported)).
 pub const OPTIONAL_EXTENSIONS: &[&CStr] = &[
     ash::ext::robustness2::NAME,
+    // Presenting, where the driver has a window system (see OPTIONAL_INSTANCE_EXTENSIONS).
+    ash::khr::swapchain::NAME,
     ash::khr::shader_maximal_reconvergence::NAME,
     ash::khr::shader_subgroup_uniform_control_flow::NAME,
     ash::khr::shader_quad_control::NAME,

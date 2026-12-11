@@ -296,16 +296,16 @@ fn an_instance_enables_what_the_loader_or_the_drivers_offer_and_direct_loading_w
     // loading too, though the loader offers it.
     assert_eq!(
         names(enabled(&loader, &[], &[metal], false)),
-        owned(&[surface, portability])
+        owned(&[portability])
     );
     // Drivers: what they list counts, each name once, direct loading among them.
     assert_eq!(
         names(enabled(&loader, &drivers, &[metal, metal, direct], true)),
-        owned(&[surface, portability, metal, direct])
+        owned(&[portability, surface, metal, direct])
     );
     assert_eq!(
         names(enabled(&loader, &drivers, &[], true)),
-        owned(&[surface, portability, direct])
+        owned(&[portability, surface, direct])
     );
     assert!(matches!(
         enabled(&owned(&[portability]), &drivers, &[], true),
@@ -319,11 +319,11 @@ fn an_instance_enables_what_the_loader_or_the_drivers_offer_and_direct_loading_w
     let loader = owned(&[direct, portability, headless]);
     assert_eq!(
         names(enabled(&loader, &[], &[headless], false)),
-        owned(&[surface, portability, headless])
+        owned(&[portability, headless])
     );
     assert_eq!(
         names(enabled(&loader, &drivers, &[headless], true)),
-        owned(&[surface, portability, direct])
+        owned(&[portability, surface, direct])
     );
 }
 
@@ -1361,7 +1361,6 @@ fn every_missing_item_is_named_at_once() {
     assert_eq!(
         below.missing,
         [
-            Missing::Extension(ash::khr::swapchain::NAME),
             Missing::Extension(ash::ext::line_rasterization::NAME),
             feature("VkPhysicalDeviceFeatures", "shaderInt64"),
             feature("VkPhysicalDeviceVulkan13Features", "dynamicRendering"),
@@ -1383,7 +1382,7 @@ fn every_missing_item_is_named_at_once() {
     );
     assert_eq!(
         below.to_string(),
-        "the device is below the runtime's floor: it lacks VK_KHR_swapchain; \
+        "the device is below the runtime's floor: it lacks \
          VK_EXT_line_rasterization; VkPhysicalDeviceFeatures.shaderInt64; VkPhysicalDeviceVulkan13Features.dynamicRendering; \
          maxColorAttachments 4, below 8; a queue family with graphics and compute; a memory \
          type with VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | \
