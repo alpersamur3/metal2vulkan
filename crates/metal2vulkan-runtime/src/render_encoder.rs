@@ -975,6 +975,10 @@ pub struct RenderCommandEncoder {
     /// (a memory barrier after them, or a colour read): the next draw that reads in place records
     /// that barrier first ([`Metrics::in_pass_barriers`](crate::Metrics::in_pass_barriers)).
     in_place_owed: bool,
+    /// True until the first in-place attachment read of the current rendering instance (reset on
+    /// every begin or `interrupt()` restart) so the load-to-first-read barrier is never skipped
+    /// after an ordinary draw or mid-pass restart.
+    in_place_first_pending: bool,
     /// The pass's set 3, the input attachments, written at its first draw that reads in place.
     inputs: Option<vk::DescriptorSet>,
     /// Set 3 is bound in the pass's command buffer, and no bind since may have left it unbound.
@@ -1078,6 +1082,7 @@ impl CommandBuffer {
                     shadow_slots: Vec::new(),
                     in_place: InPlace::default(),
                     in_place_owed: false,
+                    in_place_first_pending: true,
                     inputs: None,
                     inputs_bound: false,
                     facts: Facts::default(),
@@ -2584,8 +2589,18 @@ impl RenderCommandEncoder {
             .expect("an encoder holds its command buffer's recording until it ends");
         // The rendering's first draw that reads in place pays it too: Vulkan orders the
         // attachment's load before the draw's input attachment read, and the barrier makes that
-        // order explicit on tiled GPUs whose drivers need it.
-        if self.in_place_owed || !self.drew {
+        // order explicit on tiled GPUs whose drivers need it. Where
+        // `VK_EXT_rasterization_order_attachment_access` is active (`core.raster_order`), the
+        // subpass flag already orders later draws' colour-attachment reads after earlier draws'
+        // writes in rasterization order without a per-draw subpass barrier, while
+        // `in_place_first_pending` still guarantees one load-to-first-read barrier in each
+        // rendering instance (even after ordinary draws or an `interrupt()` restart).
+        let needs_barrier = if core.raster_order {
+            self.in_place_first_pending
+        } else {
+            self.in_place_owed || self.in_place_first_pending
+        };
+        if needs_barrier {
             let barrier = [vk::MemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                 .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
@@ -2600,8 +2615,9 @@ impl RenderCommandEncoder {
             unsafe { core.device.cmd_pipeline_barrier2(self.command, &dependency) };
             building.count(Metric::OtherBarriers);
             building.count(Metric::InPassBarriers);
-            self.in_place_owed = false;
         }
+        self.in_place_owed = false;
+        self.in_place_first_pending = false;
         building.count(Metric::AttachmentInPlaceReads);
     }
 
@@ -3898,6 +3914,9 @@ impl RenderCommandEncoder {
                 self.overs_after(commands);
             }
         }
+        if self.in_place.reads() {
+            self.in_place_ordered();
+        }
         if inputs {
             self.inputs_written()?;
         }
@@ -4849,9 +4868,6 @@ impl RenderCommandEncoder {
                         .expect("an encoder holds its command buffer's recording until it ends")
                         .count(Metric::AttachmentLoopReads);
                 }
-                if self.in_place.reads() {
-                    self.in_place_ordered();
-                }
             }
             None => self.clear_attachment_reads(),
         }
@@ -5217,6 +5233,7 @@ impl RenderCommandEncoder {
         // barriers of its own.
         unsafe { self.pass.begin(&core.device, self.command, true) };
         self.wrote = false;
+        self.in_place_first_pending = true;
         recorded
     }
 
