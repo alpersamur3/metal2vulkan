@@ -8340,7 +8340,9 @@ impl Buffer {
     /// [`Buffer::new_texture`] makes over the buffer of the plane's own format (`R16Unorm` and
     /// `RG16Unorm`, or `R8Unorm` and `RG8Unorm`) at the plane's
     /// place, in place where the device's linear image takes it and the counted copy elsewhere,
-    /// for the same causes; nothing else is copied. The texture answers `descriptor`, and its
+    /// for the same causes; nothing else is copied. The texture answers `descriptor` without its
+    /// `RenderTarget` and `ShaderWrite` bits, which the planes do not hold (a pass's render into
+    /// it is refused at `attachment`, and no shader writes it), and its
     /// [`Texture::gpu_resource_id`]'s word carries the range and matrix
     /// (`TextureWord::of_ycbcr`). Its luma plane's view is its element of set 1's sampled-image
     /// array and its chroma plane's its element of the second-plane array, which a function
@@ -8361,9 +8363,9 @@ impl Buffer {
     /// or a pass renders is [`Gap::TextureView`] of [`TextureViewKind::SecondPlane`].
     ///
     /// Err: [`Gap::TextureFormat`] for a format not held as its planes; [`Gap::YCbCrPlanes`] on a
-    /// device whose limits hold no second-plane array (`DeviceProfile::second_planes`), and for
-    /// `RenderTarget` or `ShaderWrite` usage or a swizzle other than each channel's own, which the
-    /// planes do not hold; [`Gap::TextureOverBuffer`] for a texture other than 2D of one level,
+    /// device whose limits hold no second-plane array (`DeviceProfile::second_planes`), and for a
+    /// swizzle other than each channel's own, which the planes do not hold;
+    /// [`Gap::TextureOverBuffer`] for a texture other than 2D of one level,
     /// sample and slice, and for `RGB10A8_2P_XR10` with `ShaderWrite` usage (Metal's unknown usage
     /// included); for `RGB10A8_2P_XR10`, what [`Device::new_texture`] answers of a texture of the
     /// format ([`Gap::TwoPlaneUse`] among them); and what [`Buffer::new_texture`] answers of
@@ -8375,7 +8377,7 @@ impl Buffer {
         planes: [(u64, u64); 2],
         (range, matrix): (YCbCrRange, YCbCrMatrix),
     ) -> Result<Texture, Error> {
-        let d = self.over_descriptor(descriptor);
+        let mut d = self.over_descriptor(descriptor);
         let pf = d.pixel_format;
         if formats::second_plane(pf).is_some() {
             return self.over_two_planes(&d, index, planes);
@@ -8400,11 +8402,28 @@ impl Buffer {
         if !device.core().translator.profile().second_planes() {
             return planes_gap(YCbCrPlanesGap::SecondPlaneArray);
         }
-        if d.usage.contains(TextureUsage::RENDER_TARGET) {
-            return planes_gap(YCbCrPlanesGap::RenderTarget);
-        }
-        if d.usage.contains(TextureUsage::SHADER_WRITE) {
-            return planes_gap(YCbCrPlanesGap::ShaderWrite);
+        // A plane texture holds no image a pass renders or a shader writes (Vulkan's YCbCr
+        // conversion image takes neither an attachment nor a storage view), so a descriptor that
+        // declares those usages beside `ShaderRead` is made as the planes alone: the texture
+        // answers the descriptor with the two bits dropped, and a pass that renders into it is
+        // refused at `attachment` (the texture holds no `RenderTarget` usage) where the make used
+        // to answer nil. Photos on iOS 26.1 asks for an `RGB8_420_2P` (540) texture over a
+        // surface's plane 0 with usage `ShaderRead | ShaderWrite | RenderTarget` and only samples
+        // it, and the full-size view drew black where the make was refused (tiann/iDroid#193).
+        let declared = d.usage & (TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE);
+        if !declared.is_empty() {
+            // A descriptor that asks only to write or render is still refused: made as its
+            // planes alone it would answer an empty usage, which `attachment` reads as Metal's
+            // Unknown, and a color pass could attach its luma plane alone.
+            if !d.usage.contains(TextureUsage::SHADER_READ) {
+                let cause = if declared.contains(TextureUsage::RENDER_TARGET) {
+                    YCbCrPlanesGap::RenderTarget
+                } else {
+                    YCbCrPlanesGap::ShaderWrite
+                };
+                return planes_gap(cause);
+            }
+            d.usage = d.usage.difference(declared);
         }
         if d.swizzle != TextureSwizzleChannels::DEFAULT {
             return planes_gap(YCbCrPlanesGap::Swizzle);
