@@ -89,7 +89,8 @@ fn refused_formats_are_exactly_the_documented_set() {
     // - `RGB10A2Unorm_sRGB`, held raw.
     // - `BGRA4Unorm`, held in the 4-bit word of its bits.
     // - the twenty held for copies alone (`copies_only`).
-    assert_eq!(count("not_implemented"), 45 + 3 + 40, "{refused:?}");
+    // - `R10Unorm_PACKED` and `RG10Unorm_PACKED`, compiled as pass-refused color attachments.
+    assert_eq!(count("not_implemented"), 45 + 3 + 40 - 2, "{refused:?}");
     assert!(refused["not_implemented"].iter().all(|&pf| {
         (ycbcr_format(pf).is_some() && !ycbcr(pf))
             || matches!(pf, P::RGBA16FloatXR | P::AnyDepth | P::AnyStencil)
@@ -129,6 +130,15 @@ fn direct_formats_round_trip() {
             assert_eq!(direct_format(pf), None, "{pf:?}");
             let pvrtc = crate::bind::PvrtcDecode::of(pf).is_some();
             assert!(pvrtc || crate::bind::AstcDecode::of(pf).is_some(), "{pf:?}");
+            continue;
+        }
+        // A packed 10-bit code stream format whose render pipelines alone are compiled
+        // (`PackedPassRefused`) holds no image of its own: no direct or byte format.
+        if candidates[0].emulation == FormatEmulation::PackedPassRefused {
+            assert!(packed_codes(pf), "{pf:?}");
+            assert_eq!(candidates.len(), 1, "{pf:?}");
+            assert_eq!(direct_format(pf), None, "{pf:?}");
+            assert_eq!(byte_format(pf), None, "{pf:?}");
             continue;
         }
         assert_eq!(direct_format(pf), Some(candidates[0].format));
@@ -1103,6 +1113,7 @@ fn formats_metal_names_are_named_and_refused_typed() {
     // And `BGRA4Unorm`, held in the 4-bit word of its bits (`A4R4G4B4_UNORM_PACK16`, or
     // `ABGR4Unorm`'s word through a rotating view).
     // And the twenty held for copies alone (`copies_only`).
+    // And `R10Unorm_PACKED` and `RG10Unorm_PACKED`, pass-refused color attachments (`packed_codes`).
     let bfloat = |pf| ExtendedRange::of(pf).is_some_and(ExtendedRange::bfloat);
     let rgb10a2_srgb = |pf| ExtendedRange::of(pf) == Some(ExtendedRange::Rgb10A2Srgb);
     assert_eq!(
@@ -1110,7 +1121,7 @@ fn formats_metal_names_are_named_and_refused_typed() {
             .iter()
             .filter(|&&pf| matches!(pf, formats_named_not_held!()))
             .count(),
-        named.len() - 4 - 11 - 3 - 1 - 1 - 20
+        named.len() - 4 - 11 - 3 - 1 - 1 - 20 - 2
     );
     for (raw, name) in named {
         let pf = PixelFormat::try_from(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
@@ -1127,6 +1138,25 @@ fn formats_metal_names_are_named_and_refused_typed() {
             continue;
         }
         if pf == PixelFormat::BGRA4Unorm || copies_only(pf) {
+            continue;
+        }
+        if packed_codes(pf) {
+            for (stem, device) in committed_devices() {
+                for u in [U::SampledImage, U::SampledImageFilterLinear, U::StorageImage] {
+                    assert_eq!(
+                        vk_format(pf, &usages(&[u]), device.profile()),
+                        Err(Unsupported::not_implemented(Feature::Format).into()),
+                        "{name} {u:?} on {stem}"
+                    );
+                }
+                let mapped = vk_format(
+                    pf,
+                    &usages(&[U::ColorAttachment, U::ColorAttachmentBlend]),
+                    device.profile(),
+                )
+                .unwrap_or_else(|e| panic!("{name} color attachment on {stem}: {e:?}"));
+                assert_eq!(mapped.emulation, FormatEmulation::PackedPassRefused);
+            }
             continue;
         }
         assert!(matches!(pf, formats_named_not_held!()), "{name}");
@@ -2048,7 +2078,8 @@ fn out_of_bounds_alpha_follows_the_measured_formats() {
         let held_none = (ycbcr_format(pf).is_some() && !ycbcr(pf))
             || matches!(pf, P::RGBA16FloatXR | P::AnyDepth | P::AnyStencil)
             || matches!(pf, formats_named_not_held!())
-            || copies_only(pf);
+            || copies_only(pf)
+            || packed_codes(pf);
         assert_eq!(
             out_of_bounds_alpha_one(pf).is_none(),
             placeholder || held_none,
@@ -2484,7 +2515,7 @@ fn footprint_answers_where_no_image_does() {
         };
         answered += 1;
         assert!(
-            matches!(repr(pf), Repr::NotImplemented) || copies_only(pf),
+            matches!(repr(pf), Repr::NotImplemented) || copies_only(pf) || packed_codes(pf),
             "{pf:?}: {shape:?}, but the crate holds an image of it"
         );
         // Every candidate of the format is refused, so no device can hold its texture, whatever
