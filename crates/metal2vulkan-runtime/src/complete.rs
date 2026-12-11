@@ -995,9 +995,16 @@ pub(crate) fn run(core: Arc<Core>) {
             .flags(vk::SemaphoreWaitFlags::ANY)
             .semaphores(&semaphores)
             .values(&values);
+        // Poll with LOSS_POLL while GPU work is in flight so Mesa's vk_common_WaitSemaphores
+        // reaches vk_device_check_status() and surfaces a KGSL reset as VK_ERROR_DEVICE_LOST
+        // even if the lost submission's timeline fence never signals.
+        let timeout = match target.is_some() {
+            true => nanos(LOSS_POLL),
+            false => u64::MAX,
+        };
         // SAFETY: every semaphore is a timeline semaphore of the device, live while the state
         // holds its event or the core lives.
-        let result = unsafe { device.wait_semaphores(&wait, u64::MAX) };
+        let result = unsafe { device.wait_semaphores(&wait, timeout) };
         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
         core.counters.event_read(crate::counters::event_step::WAKE);
         state = done.lock();
