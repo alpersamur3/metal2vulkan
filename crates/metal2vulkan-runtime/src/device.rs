@@ -570,6 +570,12 @@ pub struct DeviceOptions {
     /// breach entry that holds no ceiling counts as kept under 0, the default, so on a device
     /// given 0 every memory breach refuses.
     pub stage_memory_ceiling: u64,
+    /// OneiOS (rt patch 0006): the queues' global priority, the process's against every other user
+    /// of the GPU (`VkDeviceQueueGlobalPriorityCreateInfoKHR`), where the consumer names
+    /// `VK_KHR_global_priority` or `VK_EXT_global_priority` among its extensions
+    /// ([`DeviceOptions::extensions`]) and the device enables it; otherwise the driver's default.
+    /// A compositor's frames then do not wait behind an app's (Droid-VM 0012 on the old runtime).
+    pub queue_global_priority: Option<vk::QueueGlobalPriorityKHR>,
     /// For the device tests: what the block-maker thread does with the internals asked of it,
     /// from its first work on.
     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
@@ -804,6 +810,24 @@ impl Device {
                 &capabilities.extensions,
                 &options.extensions,
             )
+        };
+        // OneiOS (rt patch 0006): the consumer's global priority, where its extension is enabled.
+        let mut global = vk::DeviceQueueGlobalPriorityCreateInfoKHR::default();
+        let prioritized = match options.queue_global_priority {
+            Some(priority)
+                if extensions.iter().any(|name| {
+                    name.as_c_str() == c"VK_KHR_global_priority"
+                        || name.as_c_str() == c"VK_EXT_global_priority"
+                }) =>
+            {
+                global = global.global_priority(priority);
+                true
+            }
+            _ => false,
+        };
+        let queue_info = match prioritized {
+            true => queue_info.push_next(&mut global),
+            false => queue_info,
         };
         let pointers: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
         let mut info = vk::DeviceCreateInfo::default()
