@@ -371,6 +371,17 @@ fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
     let single = [Some(bgr)];
     assert!(!bgr10_uses_first_alpha(0, &single, &p));
 
+    // Two attachments, within a driver's reported limit, still take the first alpha: a driver
+    // reporting dual-source blending for several attachments need not compile it (Mali-G715).
+    let mut wide = p.clone();
+    wide.edit(|f| f.limits.max_fragment_dual_src_attachments = 8);
+    let two = [
+        Some(bgr),
+        Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float)),
+    ];
+    assert!(bgr10_uses_first_alpha(0, &two, &wide));
+    assert!(!bgr10_uses_first_alpha(0, &single, &wide));
+
     // Three-attachment pass (e.g. CoreGraphics [BGR10_XR, RGBA16Float, R32Float]) exceeds
     // max_dual_src_attachments = 1 and switches to first_alpha.
     let three = [

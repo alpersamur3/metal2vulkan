@@ -162,7 +162,10 @@ pub(crate) fn folds(pf: PixelFormat, f: BlendFactor) -> bool {
 /// blending is unavailable for this pipeline shape (the device lacks `dualSrcBlend`, `index`
 /// reaches `maxFragmentDualSrcAttachments`, or the pipeline attaches more than
 /// `maxFragmentDualSrcAttachments` color attachments, so a fragment shader writing more than that
-/// limit would violate `VUID-RuntimeSpirv-Fragment-06427`).
+/// limit would violate `VUID-RuntimeSpirv-Fragment-06427`), and whenever the pipeline attaches
+/// more than one: the alpha lane gives these factors exactly, with no second output, and a
+/// driver that reports dual-source blending for several attachments need not compile it (the
+/// Mali-G715's compiler crashes on Core Animation's three-attachment passes).
 pub(crate) fn bgr10_uses_first_alpha(
     index: u32,
     colors: &[Option<ColorAttachmentDescriptor>],
@@ -176,7 +179,7 @@ pub(crate) fn bgr10_uses_first_alpha(
     }
     let max = u64::from(p.fields().limits.max_fragment_dual_src_attachments);
     let count = colors.iter().flatten().count() as u64;
-    !p.fields().fragment.dual_src_blend || u64::from(index) >= max || count > max
+    !p.fields().fragment.dual_src_blend || u64::from(index) >= max || count > max || count > 1
 }
 
 /// Whether `BGR10_XR` attachment `index` of `colors` on `p` actually writes clamped source alpha
