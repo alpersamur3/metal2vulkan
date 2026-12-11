@@ -256,13 +256,17 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
             cx.push.insert(PushField::FetchedPlane { color });
         }
     }
-    // The read is ordered between draws alone by the consumer's barriers, except on the coherent
-    // `VK_EXT_shader_tile_image` path where every read of the color stays on-chip in rasterization
-    // order (both planes for `RGB10A8_2P_XR10`).
-    if !cx.inputs.tile_image_attachments
-        || !cx.families.fragment.in_place_colors.contains_key(&color)
-        || cx.families.fragment.plane_fetches.contains(&color)
-    {
+    // A read in place through the attachment's tile image (`VK_EXT_shader_tile_image`) is
+    // coherent, in rasterization order, as Metal's is, and undefined in a helper invocation on a
+    // device whose `shaderTileImageReadFromHelperInvocation` is false. Any other read (including
+    // an `RGB10A8_2P_XR10` alpha plane fetched via `FetchedPlane`) is ordered between draws alone
+    // by the consumer's barriers: overlapping fragments of one draw are not.
+    let tile_image = cx.inputs.tile_image_attachments
+        && cx.families.fragment.in_place_colors.contains_key(&color);
+    if tile_image {
+        cx.precision.insert(PrecisionNote::UndefinedFetchInHelpers);
+    }
+    if !tile_image || cx.families.fragment.plane_fetches.contains(&color) {
         cx.precision.insert(PrecisionNote::UnorderedFetchWithinDraw);
     }
     // A `float` color the device's view decodes, an 8-bit sRGB format's through its

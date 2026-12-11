@@ -1644,6 +1644,7 @@ fn tile_image_reads_emit_color_attachment_read_ext_and_validate() {
     let a = compile_with(&fetch, "exf_fetch_count", p, &inputs).expect("exf_fetch_count");
     assert_eq!(a.interface.in_place_colors, [0u32]);
     assert!(!a.precision.contains(&PrecisionNote::UnorderedFetchWithinDraw));
+    assert!(a.precision.contains(&PrecisionNote::UndefinedFetchInHelpers));
     assert!(a
         .requirements
         .features
