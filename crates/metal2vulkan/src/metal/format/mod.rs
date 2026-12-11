@@ -2734,7 +2734,10 @@ pub fn texture_usages(pf: PixelFormat, usage: TextureUsage) -> BTreeSet<FormatUs
     if usage.contains(TextureUsage::SHADER_READ) {
         out.insert(FormatUsage::SampledImage);
     }
-    if usage.contains(TextureUsage::RENDER_TARGET) {
+    // A block-compressed format is never an attachment: Metal takes the descriptor's render-target
+    // bit and fails a draw if one ever renders to it, so the bit costs nothing there — but no
+    // compressed format has a colour-attachment use, and asking for one refuses the whole texture.
+    if usage.contains(TextureUsage::RENDER_TARGET) && block_extent(pf).is_none() {
         out.insert(if is_depth_stencil(pf) {
             FormatUsage::DepthStencilAttachment
         } else {

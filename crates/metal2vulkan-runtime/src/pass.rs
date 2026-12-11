@@ -1048,6 +1048,15 @@ impl Pass {
                     pixel_format: pf,
                 }));
             }
+            // A block-compressed format is not color-renderable: Metal takes a texture's
+            // render-target bit and fails the draw, and no Vulkan format of the kind has an
+            // attachment use, so a pass that attaches one is refused here rather than at the
+            // driver.
+            if formats::block_extent(pf).is_some() {
+                return Err(Error::Refused(Refusal::AttachmentFormat {
+                    pixel_format: pf,
+                }));
+            }
             let attachment = texture.attachment(c.level, c.slice, Some(c.depth_plane), layers)?;
             let resolve = match (
                 resolving(c.store_action, c.resolve_texture.is_some())?,

@@ -4205,7 +4205,9 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
         .ok_or_else(|| gap(TextureFormatCause::Word))?
         .0;
     let profile = core.translator.profile();
-    let render = usage.contains(TextureUsage::RENDER_TARGET);
+    // A block-compressed format takes no attachment usage (see formats::texture_usages), which
+    // also keeps its home layout the sampled one.
+    let render = usage.contains(TextureUsage::RENDER_TARGET) && formats::block_extent(pf).is_none();
     let attachment_word = (render && !multisampled(d.texture_type))
         .then(|| WordAttachment::of(pf, profile))
         .flatten();
