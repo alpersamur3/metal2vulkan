@@ -886,6 +886,7 @@ impl Device {
         let calibrated = capabilities
             .calibrates
             .then(|| ash::ext::calibrated_timestamps::Device::new(vk_instance, &device));
+        let coherence = crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom);
         // SAFETY: the device was made from `raw` with `capabilities.extensions`.
         let imports = unsafe {
             Imports::new(
@@ -894,13 +895,16 @@ impl Device {
                 &device,
                 &capabilities.extensions,
                 &capabilities.memory,
+                false,
             )
         };
         #[cfg(unix)]
-        let imports = imports.with_sparse(
+        let mut imports = imports.with_sparse(
             &device,
             sparse.then_some(properties.properties.limits.sparse_address_space_size),
         );
+        #[cfg(not(unix))]
+        let mut imports = imports;
         // SAFETY: as above.
         let exports = unsafe { Exports::new(vk_instance, raw, &device, &capabilities.extensions) };
         let fault = (capabilities
@@ -969,6 +973,14 @@ impl Device {
         // Qualcomm's driver, every version: the one measured is the only one known, and a fill
         // recorded the other way writes the same bytes on a driver without the fault.
         let fill_skips = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
+        // On aarch64 Android with ARM's proprietary Mali driver, data caches are architecturally
+        // PIPT (ARMv8-A/v9-A DDI 0487, D4.4) so cache maintenance to Point of Coherency covers
+        // all virtual aliases of the same physical page (including cross-process memfd mappings),
+        // and vkMapMemory maps HOST_ALLOCATION_EXT imports in-place at the caller's pointer
+        // (verified dynamically in `memory::import`). Keep HOST_COHERENT-only everywhere else.
+        imports.non_coherent_host_import = cfg!(all(target_os = "android", target_arch = "aarch64"))
+            && coherence.is_some()
+            && vulkan12.driver_id == vk::DriverId::ARM_PROPRIETARY;
         let resolve_modes = ResolveModes {
             depth: vulkan12.supported_depth_resolve_modes,
             stencil: vulkan12.supported_stencil_resolve_modes,
@@ -1003,7 +1015,7 @@ impl Device {
             consumer_features,
             queues: Queues { runtime, present },
             memory_types,
-            coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
+            coherence,
             device_local,
             unified_memory,
             fill_skips,

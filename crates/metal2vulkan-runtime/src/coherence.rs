@@ -38,12 +38,14 @@
 //! in it. A range a command reaches only through an address, with no binding or declaration naming
 //! it, is neither flushed nor invalidated.
 //!
-//! Ranges are of the pool's Shared allocations and the runtime's own, which it maps whole,
-//! widened to whole multiples of the device's `nonCoherentAtomSize`: within a block, since a block
-//! starts and ends at multiples of 64 KiB and the atom is a power of two of at most 256. An import
-//! is never flushed, and Vulkan maps none of it: a pointer import's type is host-coherent, and on
-//! a device that holds a [`Coherence`] the runtime imports no dma-buf (`crate::import`), whose
-//! pages the consumer writes through its own cached mapping, which no flush reaches.
+//! Ranges are of the pool's Shared allocations, the runtime's own, and any non-coherent
+//! host-pointer imports (`Own::Import { vk_mapped: true }`), which the runtime maps whole,
+//! widened to whole multiples of the device's `nonCoherentAtomSize`: within a block, since a pool
+//! block starts and ends at multiples of 64 KiB and a host-pointer import is mapped whole from 0
+//! to its allocation size (so `Range::widened` clamps to `memory.len`). A coherent pointer import
+//! is never mapped or flushed, and on a device that holds a [`Coherence`] the runtime imports no
+//! dma-buf (`crate::import`), whose pages the consumer writes through its own cached mapping,
+//! which no flush reaches.
 //! Each call is counted, with its bytes, in [`Metrics`](crate::Metrics)'s `shared_flushes`,
 //! `shared_flushed_bytes`, `shared_invalidates` and `shared_invalidated_bytes`; a call that fails
 //! in `shared_coherence_failures`. Each flush's bytes are counted once more by its [`Point`], so
@@ -91,10 +93,17 @@ impl Range {
     }
 
     /// Of a block's memory, the `len` bytes at `offset` in the block: where the block is Shared
-    /// memory of the pool, which the runtime maps whole; `None` for a Private block, an import's
-    /// or an export's, or no bytes.
+    /// memory of the pool or a non-coherent host-pointer import mapped for coherence, which the
+    /// runtime maps whole; `None` for a Private block, a coherent import, an export, or no bytes.
     pub(crate) fn of_block(memory: &Memory, offset: u64, len: u64, atom: u64) -> Option<Range> {
-        if memory.class != MemoryClass::Shared || memory.own.is_some() || memory.mapping.is_none() {
+        let needs_coherence = match memory.own {
+            None => true,
+            Some(crate::memory::Own::Import {
+                vk_mapped: true, ..
+            }) => true,
+            Some(_) => false,
+        };
+        if memory.class != MemoryClass::Shared || !needs_coherence || memory.mapping.is_none() {
             return None;
         }
         let base = memory.base();

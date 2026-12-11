@@ -1199,7 +1199,7 @@ mod on_device {
             let (release, released) = releasing();
             // SAFETY: the memory is the test's, allocated until it frees it after the import's
             // release, or at once where the import is refused.
-            let (import, _) = match unsafe { device.import_host_memory(pointer, imported, release) }
+            let (import, memory_type) = match unsafe { device.import_host_memory(pointer, imported, release) }
             {
                 Ok(import) => import,
                 Err(error @ Error::Limit(Limit::ImportType { .. })) => {
@@ -1213,15 +1213,17 @@ mod on_device {
             upload(&source, &pattern(SOURCE, 3));
             let host = pattern(SOURCE, 4);
             let made = upload(&source, &host);
+            let import_coherent = (device.core().imports.coherent & (1 << memory_type)) != 0;
+            let expected_flushed = if import_coherent { into } else { from + into };
             println!(
-                "coherence_upload: {name}: from an imported source {made:?}; the texture's \
-                 buffer {into} bytes"
+                "coherence_upload: {name}: from an imported source (type {memory_type}, coherent \
+                 {import_coherent}) {made:?}; the texture's buffer {into} bytes"
             );
             assert_eq!(
                 made,
-                one_submission(into, into),
-                "{name}: an imported source takes no call; the texture's buffer is flushed and \
-                 settled"
+                one_submission(expected_flushed, into),
+                "{name}: a coherent imported source takes no flush; a non-coherent one flushes its \
+                 bytes along with the texture's buffer"
             );
             assert!(
                 bytes_of(&buffer) == expected(&host),
