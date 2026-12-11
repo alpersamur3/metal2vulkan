@@ -1178,11 +1178,12 @@ pub enum Refusal {
         slice: u32,
     },
     /// A render pass color attachment of a depth or stencil pixel format, a depth attachment of a
-    /// format without depth, or a stencil attachment of a format without stencil.
+    /// format without depth, a stencil attachment of a format without stencil, or a color
+    /// attachment of a block-compressed format.
     ///
     /// Basis: metal-documented (a color attachment takes a color-renderable format, a depth
-    /// attachment a format with depth and a stencil attachment a format with stencil; Metal's
-    /// validation stops the descriptor).
+    /// attachment a format with depth and a stencil attachment a format with stencil, and no
+    /// block-compressed format is color-renderable; Metal's validation stops the descriptor).
     AttachmentFormat {
         /// The texture's pixel format.
         pixel_format: PixelFormat,
