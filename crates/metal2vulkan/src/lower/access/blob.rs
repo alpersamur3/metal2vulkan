@@ -20,7 +20,7 @@ use crate::air::ir::{CastOp, Const, Inst, InstId, InstKind, Value, ValueId};
 use crate::error::{AccessCause, DiagName, Error, IdentityCause, Unsupported};
 use crate::lower::emit::EmitCx;
 use crate::lower::select::SelectCx;
-use crate::memory::blob::{BlobDecl, BlobHome, BlobUse, ModuleWords, MODULE_BYTES};
+use crate::memory::blob::{BlobDecl, BlobHome, BlobUse, MODULE_BYTES};
 use crate::memory::contain;
 use crate::memory::leaf::{self, k32, Leaf, WordMem};
 use crate::memory::plan::{ConstGlobalForm, MemoryPlan};
