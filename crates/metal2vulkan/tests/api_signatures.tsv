@@ -2062,6 +2062,8 @@ field	metal2vulkan-runtime::floor::Capabilities.queue_family	pub queue_family: u
 field	metal2vulkan-runtime::floor::Capabilities.raster_order	pub raster_order: bool
 field	metal2vulkan-runtime::floor::Capabilities.robust_image_access2	pub robust_image_access2: bool
 field	metal2vulkan-runtime::floor::Capabilities.shared_int64_atomics	pub shared_int64_atomics: bool
+field	metal2vulkan-runtime::floor::Capabilities.storage_buffer_16bit	pub storage_buffer_16bit: bool
+field	metal2vulkan-runtime::floor::Capabilities.storage_buffer_8bit	pub storage_buffer_8bit: bool
 field	metal2vulkan-runtime::floor::Capabilities.storage_read_without_format	pub storage_read_without_format: bool
 field	metal2vulkan-runtime::floor::Capabilities.subgroup_uniform_control_flow	pub subgroup_uniform_control_flow: bool
 field	metal2vulkan-runtime::floor::Capabilities.texel_offset_operand	pub texel_offset_operand: bool

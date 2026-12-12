@@ -95,8 +95,6 @@ pub(super) fn at_the_floor() -> Queried {
     features.vulkan12.shader_output_layer = vk::TRUE;
     features.core.shader_int16 = vk::TRUE;
     features.vulkan12.shader_int8 = vk::TRUE;
-    features.vulkan11.storage_buffer16_bit_access = vk::TRUE;
-    features.vulkan12.storage_buffer8_bit_access = vk::TRUE;
     features.vulkan12.scalar_block_layout = vk::TRUE;
     features.vulkan12.uniform_buffer_standard_layout = vk::TRUE;
     features.vulkan12.vulkan_memory_model = vk::TRUE;
@@ -421,6 +419,8 @@ fn a_device_at_the_floor_is_above_it() {
     assert!(!capabilities.buffer_int64_atomics);
     assert!(!capabilities.shared_int64_atomics);
     assert!(!capabilities.float64);
+    assert!(!capabilities.storage_buffer_16bit);
+    assert!(!capabilities.storage_buffer_8bit);
     assert!(!capabilities.maximal_reconvergence);
     assert!(!capabilities.subgroup_uniform_control_flow);
     assert!(!capabilities.texel_offset_operand);
@@ -532,7 +532,7 @@ fn each_missing_feature_is_named() {
     const V13: &str = "VkPhysicalDeviceVulkan13Features";
     const CORE: &str = "VkPhysicalDeviceFeatures";
     type Clear = fn(&mut Features);
-    let cases: [(Clear, Missing); 58] = [
+    let cases: [(Clear, Missing); 56] = [
         (
             |f| f.vulkan12.buffer_device_address = vk::FALSE,
             feature(V12, "bufferDeviceAddress"),
@@ -636,14 +636,6 @@ fn each_missing_feature_is_named() {
         (
             |f| f.vulkan12.shader_int8 = vk::FALSE,
             feature(V12, "shaderInt8"),
-        ),
-        (
-            |f| f.vulkan11.storage_buffer16_bit_access = vk::FALSE,
-            feature(V11, "storageBuffer16BitAccess"),
-        ),
-        (
-            |f| f.vulkan12.storage_buffer8_bit_access = vk::FALSE,
-            feature(V12, "storageBuffer8BitAccess"),
         ),
         (
             |f| f.vulkan12.scalar_block_layout = vk::FALSE,
@@ -2088,7 +2080,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
 #[test]
 fn the_optional_features_decide_the_capabilities() {
     type Set = fn(&mut Features);
-    let cases: [(Set, &str); 10] = [
+    let cases: [(Set, &str); 12] = [
         (|f| f.vulkan12.shader_float16 = vk::TRUE, "float16"),
         (
             |f| f.core.shader_storage_image_read_without_format = vk::TRUE,
@@ -2103,6 +2095,14 @@ fn the_optional_features_decide_the_capabilities() {
             "shared_int64_atomics",
         ),
         (|f| f.core.shader_float64 = vk::TRUE, "float64"),
+        (
+            |f| f.vulkan11.storage_buffer16_bit_access = vk::TRUE,
+            "storage_buffer_16bit",
+        ),
+        (
+            |f| f.vulkan12.storage_buffer8_bit_access = vk::TRUE,
+            "storage_buffer_8bit",
+        ),
         (
             |f| f.maximal_reconvergence.shader_maximal_reconvergence = vk::TRUE,
             "maximal_reconvergence",
@@ -2145,6 +2145,8 @@ fn the_optional_features_decide_the_capabilities() {
             ("buffer_int64_atomics", capabilities.buffer_int64_atomics),
             ("shared_int64_atomics", capabilities.shared_int64_atomics),
             ("float64", capabilities.float64),
+            ("storage_buffer_16bit", capabilities.storage_buffer_16bit),
+            ("storage_buffer_8bit", capabilities.storage_buffer_8bit),
             ("maximal_reconvergence", capabilities.maximal_reconvergence),
             (
                 "subgroup_uniform_control_flow",

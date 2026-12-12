@@ -654,8 +654,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // out (plain arrays and scalars), which needs no feature.
     feature!(core.shader_int16 => ShaderInt16),
     feature!(vulkan12.shader_int8 => ShaderInt8),
-    feature!(vulkan11.storage_buffer16_bit_access => StorageBuffer16BitAccess),
-    feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
     feature!(vulkan12.scalar_block_layout => ScalarBlockLayout),
     feature!(vulkan12.uniform_buffer_standard_layout => UniformBufferStandardLayout),
     feature!(vulkan12.vulkan_memory_model => VulkanMemoryModel),
@@ -785,6 +783,11 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     feature!(vulkan12.shader_buffer_int64_atomics => ShaderBufferInt64Atomics),
     feature!(vulkan12.shader_shared_int64_atomics => ShaderSharedInt64Atomics),
     feature!(core.shader_float64 => ShaderFloat64),
+    // 8- and 16-bit values in buffers (OneiOS rt 0022): where the device does not report them, the
+    // translator reads and writes narrow buffer data through 32-bit word views (
+    //  / ), as Adreno 610 under Turnip needs.
+    feature!(vulkan11.storage_buffer16_bit_access => StorageBuffer16BitAccess),
+    feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
     // The SIMD groups' reconvergence: maximal where the device offers it, else subgroup-uniform
     // control flow where it offers that.
     feature!(maximal_reconvergence.shader_maximal_reconvergence => ShaderMaximalReconvergence),
@@ -1272,6 +1275,11 @@ pub struct Capabilities {
     pub shared_int64_atomics: bool,
     /// `shaderFloat64`: 64-bit floats.
     pub float64: bool,
+    /// `storageBuffer16BitAccess`: 16-bit values in buffers. Where it is false, the translator
+    /// reads and writes them through 32-bit word views (OneiOS rt 0022).
+    pub storage_buffer_16bit: bool,
+    /// `storageBuffer8BitAccess`: 8-bit values in buffers, likewise.
+    pub storage_buffer_8bit: bool,
     /// `shaderMaximalReconvergence`: SIMD groups reconverge maximally, as Metal's do.
     pub maximal_reconvergence: bool,
     /// `shaderSubgroupUniformControlFlow`: SIMD groups reconverge where control flow is uniform,
@@ -1791,6 +1799,8 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
         buffer_int64_atomics: features.vulkan12.shader_buffer_int64_atomics == vk::TRUE,
         shared_int64_atomics: features.vulkan12.shader_shared_int64_atomics == vk::TRUE,
         float64: features.core.shader_float64 == vk::TRUE,
+        storage_buffer_16bit: features.vulkan11.storage_buffer16_bit_access == vk::TRUE,
+        storage_buffer_8bit: features.vulkan12.storage_buffer8_bit_access == vk::TRUE,
         maximal_reconvergence: features.maximal_reconvergence.shader_maximal_reconvergence
             == vk::TRUE,
         subgroup_uniform_control_flow: features

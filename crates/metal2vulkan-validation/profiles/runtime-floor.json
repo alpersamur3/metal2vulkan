@@ -1142,7 +1142,6 @@
           "occlusionQueryPrecise": true
         },
         "VkPhysicalDeviceVulkan11Features": {
-          "storageBuffer16BitAccess": true,
           "multiview": true,
           "shaderDrawParameters": true
         },
@@ -1163,7 +1162,6 @@
           "shaderStorageTexelBufferArrayNonUniformIndexing": true,
           "samplerMirrorClampToEdge": true,
           "shaderInt8": true,
-          "storageBuffer8BitAccess": true,
           "scalarBlockLayout": true,
           "uniformBufferStandardLayout": true,
           "vulkanMemoryModel": true,
