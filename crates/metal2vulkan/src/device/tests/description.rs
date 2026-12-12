@@ -112,13 +112,13 @@ fn runtime_floor_is_vulkan_1_3_core_and_the_runtime_s_floor() {
         VkFeature::BufferDeviceAddress,
         VkFeature::FragmentStoresAndAtomics,
         VkFeature::SubgroupSizeControl,
-        VkFeature::StorageBuffer8BitAccess,
-        VkFeature::StorageBuffer16BitAccess,
         VkFeature::ShaderStorageImageWriteWithoutFormat,
     ] {
         assert!(d.has(f), "{f:?}");
     }
     for f in [
+        VkFeature::StorageBuffer8BitAccess,
+        VkFeature::StorageBuffer16BitAccess,
         VkFeature::ShaderStorageImageReadWithoutFormat,
         VkFeature::ShaderFloat64,
         VkFeature::RobustImageAccess2,

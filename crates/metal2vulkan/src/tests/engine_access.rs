@@ -1181,7 +1181,9 @@ fn narrow_views_are_declared_where_the_profile_accesses_the_unit() {
         ("runtime-floor", NO_NARROW, "store_half", 1, 0, true),
         ("runtime-floor", NO_NARROW, "store_i8", 1, 0, true),
         ("runtime-floor", NO16, "store_half", 1, 0, true),
-        ("runtime-floor", NO16, "store_i8", 2, 0, false),
+        // The floor no longer requires narrow storage (rt 0022), so removing 16-bit access from it
+        // leaves the same profile as NO_NARROW.
+        ("runtime-floor", NO16, "store_i8", 1, 0, true),
     ];
     let kernels = leaf_kernels();
     for (stem, removed, name, data_views, out_views, atomics) in cases {
