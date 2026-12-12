@@ -28,7 +28,6 @@
     ],
     "feature_limits": [
       "VkPhysicalDeviceProperties.maxDrawIndexedIndexValue: 16777215 -> 4294967295 (fullDrawIndexUint32)",
-      "VkPhysicalDeviceProperties.maxFragmentDualSrcAttachments: 0 -> 1 (dualSrcBlend)",
       "VkPhysicalDeviceProperties.maxInterpolationOffset: 0.0 -> 0.4375 (sampleRateShading)",
       "VkPhysicalDeviceProperties.maxSamplerAnisotropy: 1 -> 16 (samplerAnisotropy)",
       "VkPhysicalDeviceProperties.maxTessellationControlPerPatchOutputComponents: 0 -> 120 (tessellationShader)",
@@ -833,7 +832,7 @@
             "maxGeometryTotalOutputComponents": 0,
             "maxFragmentInputComponents": 64,
             "maxFragmentOutputAttachments": 4,
-            "maxFragmentDualSrcAttachments": 1,
+            "maxFragmentDualSrcAttachments": 0,
             "maxFragmentCombinedOutputResources": 4,
             "maxComputeSharedMemorySize": 16384,
             "maxComputeWorkGroupCount": [
@@ -1133,7 +1132,6 @@
           "shaderInt16": true,
           "independentBlend": true,
           "fragmentStoresAndAtomics": true,
-          "logicOp": true,
           "fullDrawIndexUint32": true,
           "imageCubeArray": true,
           "depthBiasClamp": true,
@@ -1141,7 +1139,6 @@
           "depthClamp": true,
           "tessellationShader": true,
           "largePoints": true,
-          "dualSrcBlend": true,
           "sampleRateShading": true,
           "occlusionQueryPrecise": true
         },
