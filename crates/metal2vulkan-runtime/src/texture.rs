@@ -6599,6 +6599,12 @@ impl Texture {
         TextureObject::gpu_resource_id(self)
     }
 
+    /// Its device's [`DeviceOptions::dont_care_stores`](crate::DeviceOptions::dont_care_stores)
+    /// (rt patch 0005).
+    pub(crate) fn dont_care_stores(&self) -> bool {
+        self.device.core().dont_care_stores
+    }
+
     /// `textureType`, `pixelFormat`, `width` and the rest, as made. A view's `usage` is its base
     /// texture's, which is what the view may be used with, where Metal's `usage` answers only
     /// `ShaderRead` and `PixelFormatView` of a base of those, `ShaderWrite` and `RenderTarget`,

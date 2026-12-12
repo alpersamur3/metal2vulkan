@@ -477,6 +477,8 @@ pub(crate) struct Core {
     /// This device life's id, kept with a time breach and compared at a make
     /// (`crate::stage::life`).
     pub(crate) stage_life: u64,
+    /// [`DeviceOptions::dont_care_stores`] (rt patch 0005).
+    pub(crate) dont_care_stores: bool,
     /// The compiled kernels by content, which every compute pipeline state of a content shares.
     pub(crate) kernels: KernelMap,
     /// The runtime's own kernels made so far (`crate::own`).
@@ -576,6 +578,23 @@ pub struct DeviceOptions {
     /// ([`DeviceOptions::extensions`]) and the device enables it; otherwise the driver's default.
     /// A compositor's frames then do not wait behind an app's (Droid-VM 0012 on the old runtime).
     pub queue_global_priority: Option<vk::QueueGlobalPriorityKHR>,
+    /// OneiOS (rt patch 0005): Metal's `DontCare` store, and `MultisampleResolve`'s of the
+    /// multisampled attachment itself, as `VK_ATTACHMENT_STORE_OP_DONT_CARE` instead of `STORE`.
+    /// For a consumer that measured its driver keep, at a `DONT_CARE` store, either the
+    /// attachment's earlier texels or the stored ones (both Metal's answers): Turnip on the
+    /// Adreno, by Droid-VM's `gfxprobe dontcare` (Droid-VM 0021 on the old runtime), where
+    /// `STORE` wrote a 4x attachment's samples to memory from every tile (37 ms against 9 ms a
+    /// full-screen pass of 64 blended draws). False, the default, stores them.
+    ///
+    /// Not sound where a pass splits: the store is fixed as each rendering begins, and an
+    /// encoder that ends its rendering early (`RenderCommandEncoder::interrupt`: a memory
+    /// barrier after a draw that wrote memory, an attachment read's feedback move or shadow copy,
+    /// a copy of a texture over a buffer, a visibility result's copies) begins it again loading
+    /// what it stored (the `pass` module's documentation). A `DONT_CARE` store leaves a tiler's
+    /// tiles unwritten there, so the next rendering loads stale memory and the draws before the
+    /// split are lost (and a resolving pass resolves stale samples over them). The split is not
+    /// known as the rendering begins, so the consumer sets it only for an A/B of the speed.
+    pub dont_care_stores: bool,
     /// For the device tests: what the block-maker thread does with the internals asked of it,
     /// from its first work on.
     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
@@ -1130,6 +1149,7 @@ impl Device {
             caches,
             stage_memory_ceiling: options.stage_memory_ceiling,
             stage_life: crate::stage::life(),
+            dont_care_stores: options.dont_care_stores,
             kernels: KernelMap::new(),
             own: crate::own::OwnKernels::default(),
             entries: metal2vulkan::pipeline::StageEntries::new(),

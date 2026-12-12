@@ -1486,9 +1486,13 @@ pub(crate) fn mixes_linear(
 /// ([`Target::info`]).
 ///
 /// Err: [`Gap::RenderPass`] of [`RenderPassKind::StoreAction`].
+/// With `dont_care` ([`DeviceOptions::dont_care_stores`](crate::DeviceOptions::dont_care_stores), rt
+/// patch 0005), `DontCare` and `MultisampleResolve` store `DONT_CARE`: the multisampled attachment
+/// itself, whose resolve is its own (`Target::info`).
 pub(crate) fn ops(
     load: LoadAction,
     store: StoreAction,
+    dont_care: bool,
 ) -> Result<(vk::AttachmentLoadOp, vk::AttachmentStoreOp), Error> {
     let load = match load {
         LoadAction::DontCare => vk::AttachmentLoadOp::DONT_CARE,
@@ -1497,6 +1501,9 @@ pub(crate) fn ops(
     };
     let gap = |kind| Err(Error::Unsupported(Gap::RenderPass { kind }));
     let store = match store {
+        StoreAction::DontCare | StoreAction::MultisampleResolve if dont_care => {
+            vk::AttachmentStoreOp::DONT_CARE
+        }
         StoreAction::DontCare
         | StoreAction::Store
         | StoreAction::Unknown
@@ -1660,7 +1667,7 @@ fn target(
     clear: vk::ClearValue,
     resolve: Option<Box<Resolve>>,
 ) -> Result<Target, Error> {
-    let (load, store) = ops(load, store)?;
+    let (load, store) = ops(load, store, texture.dont_care_stores())?;
     // A colour the pass does not load (`DontCare`) begins cleared to zero bits. A fragment
     // function may read such a colour (`[[color(n)]]`) before any draw of the pass writes it, and
     // an Apple GPU answers zeros there, which a program like Core Animation's compositor relies

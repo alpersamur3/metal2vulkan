@@ -6199,7 +6199,7 @@ fn later_store(action: StoreAction, target: Option<&Target>) -> Result<(), Error
     let Some(target) = target else {
         return Ok(());
     };
-    ops(LoadAction::Load, action)?;
+    ops(LoadAction::Load, action, false)?;
     match (resolving(action, true)?, target.resolve.is_some()) {
         (true, false) if action != StoreAction::Unknown => {
             Err(Error::Refused(Refusal::ResolveTexture))

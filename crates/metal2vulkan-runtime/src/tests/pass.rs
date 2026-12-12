@@ -59,16 +59,28 @@ fn load_actions_are_one_to_one_and_plain_store_actions_store() {
             ),
         ] {
             assert!(
-                ops(load, store).ok() == Some((op, store_op)),
+                ops(load, store, false).ok() == Some((op, store_op)),
                 "{load:?} {store:?}"
             );
         }
     }
-    match ops(LoadAction::Load, StoreAction::CustomSampleDepthStore) {
+    match ops(LoadAction::Load, StoreAction::CustomSampleDepthStore, false) {
         Err(Error::Unsupported(Gap::RenderPass { kind })) => {
             assert_eq!(kind, RenderPassKind::StoreAction)
         }
         other => panic!("CustomSampleDepthStore: {:?}", other.map(|_| "ops")),
+    }
+    // rt patch 0005: with the consumer's DONT_CARE stores, DontCare and MultisampleResolve store
+    // nothing; the other actions as without them.
+    for (store, store_op) in [
+        (StoreAction::DontCare, vk::AttachmentStoreOp::DONT_CARE),
+        (StoreAction::MultisampleResolve, vk::AttachmentStoreOp::DONT_CARE),
+        (StoreAction::Store, vk::AttachmentStoreOp::STORE),
+        (StoreAction::Unknown, vk::AttachmentStoreOp::STORE),
+        (StoreAction::StoreAndMultisampleResolve, vk::AttachmentStoreOp::STORE),
+    ] {
+        let (_, made) = ops(LoadAction::Load, store, true).expect("an action rt takes");
+        assert!(made == store_op, "{store:?} with DONT_CARE stores");
     }
 }
 
