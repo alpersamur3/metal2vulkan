@@ -3278,6 +3278,11 @@ fn lower_bounded<K>(
         precision,
         strategies: census(&plan),
         stats,
+        // Module-private bytes are already in the shader. Descriptor-bound and
+        // device-address buffers are initialized by the binder from the artifact.
+        blob: (plan.families.access.blob.as_ref())
+            .filter(|b| b.home != crate::memory::blob::BlobHome::Module)
+            .map(|b| b.bytes.clone()),
         requirements,
         variant_bits: 0,
         profile: p.fingerprint(),

@@ -582,8 +582,9 @@ pub(super) fn access_at(
             });
             cases.push((vec![r], arm));
         }
+        let base = super::blob::render_base(cx, fb, decl)?;
         let arm: ArmFn<'_, ()> = Box::new(move |fb, _| {
-            let v = super::blob::load_decl(fb, decl, &leaf, m)?;
+            let v = super::blob::load_decl(fb, decl, base, &leaf, m)?;
             Ok(ArmEnd::FallThrough(leaf::carried(fb, &leaf, Some(v))?))
         });
         cases.push((vec![BLOB_ROOT], arm));

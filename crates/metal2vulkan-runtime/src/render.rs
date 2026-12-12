@@ -463,6 +463,8 @@ pub(crate) struct RenderCompiled {
     pass: Option<Arc<crate::render_pass::Object>>,
     /// Each stage's module (its specialization constants fixed), entry point and stage.
     stages: Vec<Module>,
+    /// The command buffer retains the pipeline state (including its variants) until retirement.
+    _constant_blobs: [Option<ConstantBuffer>; 2],
     /// The fixed-function state every `VkPipeline` of the content takes.
     fixed: Fixed,
     /// The create flags every `VkPipeline` of the content takes: the attachment feedback loop's
@@ -788,7 +790,7 @@ impl Bare {
             .enabled()
             .features
             .contains(&metal2vulkan::device::VkFeature::NullDescriptor);
-        let (of_bare, _) = draws(bare, window, content.made_for.0, mesh.is_some(), occupancy)?;
+        let (of_bare, _) = draws(bare, window, content.made_for.0, mesh.is_some(), occupancy, None)?;
         let agree = !of_bare.inputs
             && of_bare.buffers == own.buffers
             && of_bare.textures == own.textures
@@ -1336,6 +1338,7 @@ fn draws(
     arrays: u8,
     mesh: bool,
     occupancy: bool,
+    constant_blobs: Option<&[Option<ConstantBuffer>; 2]>,
 ) -> Result<(Draws, Numbering), Error> {
     let translated = &pipeline.interface;
     if !pipeline
@@ -1603,6 +1606,19 @@ fn draws(
                     fields.push((offset, table(stage)?, FieldValue::BufferBounds(index)));
                     continue;
                 }
+                PushField::RenderConstantAddress(bytes) => match constant_blobs {
+                    // Only a comparison of two lowerings' layouts asks without the buffers.
+                    None => FieldValue::RenderConstantAddress(0),
+                    Some(blobs) => {
+                        let blob = blobs[at]
+                            .as_ref()
+                            .ok_or_else(|| draw_input(DrawInputCause::PushField))?;
+                        if blob.bytes != bytes as usize {
+                            return Err(draw_input(DrawInputCause::PushField));
+                        }
+                        FieldValue::RenderConstantAddress(blob.address)
+                    }
+                },
                 PushField::ZeroAddress => FieldValue::ZeroAddress,
                 PushField::TessellationFactorAddress => FieldValue::TessellationFactors,
                 PushField::PatchIndexAddress => FieldValue::PatchIndices,
@@ -2139,6 +2155,138 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
             ))
 }
 
+/// A bounded, host-initialized device-address buffer. No encoder can modify its bytes.
+struct ConstantBuffer {
+    core: Arc<Core>,
+    buffer: vk::Buffer,
+    memory: Option<vk::DeviceMemory>,
+    address: u64,
+    bytes: usize,
+}
+
+impl ConstantBuffer {
+    fn stages(core: &Arc<Core>, pipeline: &RenderPipeline) -> Result<[Option<Self>; 2], Error> {
+        let mut blobs = [None, None];
+        for stage in &pipeline.stages {
+            let Some(bytes) = &stage.constant_blob else {
+                continue;
+            };
+            let at = match stage.stage {
+                metal2vulkan::vk::ShaderStage::VERTEX => VERTEX,
+                metal2vulkan::vk::ShaderStage::FRAGMENT => FRAGMENT,
+                _ => return Err(draw_input(DrawInputCause::PushField)),
+            };
+            if blobs[at].is_some() {
+                return Err(draw_input(DrawInputCause::PushField));
+            }
+            blobs[at] = Some(Self::upload(core, bytes)?);
+        }
+        Ok(blobs)
+    }
+
+    fn upload(core: &Arc<Core>, bytes: &[u8]) -> Result<Self, Error> {
+        use crate::{floor, memory};
+
+        // The shader uses rounded word loads. Use the same padding and bounds as blob lowering.
+        let len = constant_buffer_len(bytes.len()).ok_or_else(|| draw_input(DrawInputCause::PushField))?;
+        let device = &core.device;
+        let info = vk::BufferCreateInfo::default()
+            .size(len as u64)
+            .usage(floor::BUFFER_USAGE)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: the device is live, and len is a bounded nonzero buffer size.
+        let buffer = unsafe { device.create_buffer(&info, None) }
+            .map_err(Error::vulkan("vkCreateBuffer (render constants)"))?;
+        let mut blob = Self {
+            core: Arc::clone(core),
+            buffer,
+            memory: None,
+            address: 0,
+            bytes: bytes.len(),
+        };
+        // SAFETY: this buffer was just made on the device.
+        let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+        let index = core.memory_types.ring;
+        // The ring memory type was chosen for these usages and is host-coherent.
+        if requirements.memory_type_bits & (1u32 << index) == 0 {
+            return Err(draw_input(DrawInputCause::PushField));
+        }
+        let mut flags =
+            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(requirements.size)
+            .memory_type_index(index)
+            .push_next(&mut flags);
+        // SAFETY: compatible memory type, allocation size from the buffer requirements,
+        // and bufferDeviceAddress enabled by the runtime's device floor.
+        let memory =
+            unsafe { memory::allocate(device, &core.counters, core.max_allocations, &info, None) }?;
+        blob.memory = Some(memory);
+        // SAFETY: the fresh allocation matches the buffer, offset zero is aligned.
+        unsafe { device.bind_buffer_memory(buffer, memory, 0) }
+            .map_err(Error::vulkan("vkBindBufferMemory (render constants)"))?;
+        // SAFETY: the buffer is bound and has SHADER_DEVICE_ADDRESS usage.
+        blob.address = unsafe {
+            device.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
+        };
+        if blob.address == 0 || blob.address % 4 != 0 {
+            return Err(draw_input(DrawInputCause::PushField));
+        }
+        // SAFETY: this fresh host-visible allocation has not been mapped.
+        let ptr =
+            unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }
+                .map_err(Error::vulkan("vkMapMemory (render constants)"))?;
+        let Some(ptr) = std::ptr::NonNull::new(ptr.cast::<u8>()) else {
+            // SAFETY: Vulkan succeeded and the mapping has not yet been unmapped.
+            unsafe { device.unmap_memory(memory) };
+            return Err(draw_input(DrawInputCause::PushField));
+        };
+        // SAFETY: at least len bytes were mapped, no queue can see the unpublished buffer,
+        // and both destination ranges are disjoint from the source.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.as_ptr(), bytes.len());
+            std::ptr::write_bytes(ptr.as_ptr().add(bytes.len()), 0, len - bytes.len());
+            device.unmap_memory(memory);
+        }
+        Ok(blob)
+    }
+}
+
+fn constant_buffer_len(bytes: usize) -> Option<usize> {
+    use metal2vulkan::pipeline::{RENDER_CONSTANT_MAX, RENDER_CONSTANT_MIN};
+    if !(RENDER_CONSTANT_MIN..=RENDER_CONSTANT_MAX).contains(&bytes) {
+        return None;
+    }
+    Some(bytes.next_multiple_of(16))
+}
+
+#[cfg(test)]
+#[test]
+fn render_constant_buffer_allocation_is_bounded_and_padded() {
+    assert_eq!(constant_buffer_len(0), None);
+    assert_eq!(constant_buffer_len(65_536), None);
+    assert_eq!(constant_buffer_len(65_537), Some(65_552));
+    assert_eq!(constant_buffer_len(196_612), Some(196_624));
+    assert_eq!(constant_buffer_len(1_048_576), Some(1_048_576));
+    assert_eq!(constant_buffer_len(1_048_577), None);
+    assert_eq!(constant_buffer_len(usize::MAX), None);
+}
+
+impl Drop for ConstantBuffer {
+    fn drop(&mut self) {
+        let device = &self.core.device;
+        // SAFETY: never published on failure, otherwise the owning pipeline was retained by
+        // the command buffer through retirement, and this is the sole owner of both handles.
+        unsafe {
+            device.destroy_buffer(self.buffer, None);
+            if let Some(memory) = self.memory {
+                crate::memory::free(device, memory);
+                self.core.counters.fall(crate::counters::Gauge::Blocks);
+            }
+        }
+    }
+}
+
 impl RenderCompiled {
     /// The translation of `lowered`, a descriptor whose `Function` stages are lowered
     /// ([`lower_stages`], [`recorded`]) for `content` ([`content`](Self::content)), its fragment
@@ -2271,12 +2419,14 @@ impl RenderCompiled {
             .enabled()
             .features
             .contains(&metal2vulkan::device::VkFeature::NullDescriptor);
+        let constant_blobs = ConstantBuffer::stages(core, pipeline)?;
         let (mut draws, (numbered, constexprs)) = draws(
             pipeline,
             window,
             content.made_for.0,
             mesh.is_some(),
             occupancy,
+            Some(&constant_blobs),
         )?;
         // Set 2 is in a pipeline's layout only on a device that holds its layout, whose profile
         // makes such a texture.
@@ -2400,6 +2550,7 @@ impl RenderCompiled {
             core: Arc::clone(core),
             pass,
             stages,
+            _constant_blobs: constant_blobs,
             fixed,
             flags: match core.feedback_loop && draws.reads_textures() {
                 true => vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT,

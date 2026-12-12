@@ -309,6 +309,9 @@ pub struct FunctionArtifact {
     pub reconvergence: Reconvergence,
     pub precision: Vec<PrecisionNote>,
     pub strategies: StrategyCensus,
+    /// The constant blob the function reads, where it is not the module's own words: a
+    /// render-buffer blob's bytes, which the runtime uploads (OneiOS rt 0036).
+    pub blob: Option<Arc<[u8]>>,
     /// What the finalize verifier counted of the module: what its linked stage states as
     /// `StageModule::stats`.
     pub stats: ModuleStats,

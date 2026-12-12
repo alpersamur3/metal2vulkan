@@ -2199,7 +2199,8 @@ impl Parameters {
                     bytes[at..at + 4].copy_from_slice(&stride.to_le_bytes());
                 }
                 // A compute content has none of these (`pipeline::interface`).
-                FieldValue::Word(_)
+                FieldValue::RenderConstantAddress(_)
+                | FieldValue::Word(_)
                 | FieldValue::TessellationFactors
                 | FieldValue::PatchIndices
                 | FieldValue::ControlPointIndices

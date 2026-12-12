@@ -873,7 +873,7 @@ pub struct Declared {
     /// The arenas.
     pub local: local::LocalDecl,
     /// The constant blob's words, when the function reads the blob.
-    pub blob: Option<crate::memory::blob::ModuleWords>,
+    pub blob: Option<crate::memory::blob::BlobDecl>,
     /// The unit views of each accessed slot, by memory-plan slot index.
     pub units: Vec<views::UnitViews>,
     /// A tile function's attachment images and render area ([`tile`]).

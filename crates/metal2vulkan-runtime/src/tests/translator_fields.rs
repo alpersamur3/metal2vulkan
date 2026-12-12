@@ -134,6 +134,7 @@ const STAGE_MODULE: &[(&str, Verdict)] = &[
     ),
     ("precision_notes", Applied),
     ("strategies", Fact("a census of the lowering, for coverage")),
+    ("constant_blob", Applied),
     (
         "rounded_colors",
         Fact("what the rounding costs, which the module pays"),

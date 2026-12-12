@@ -7,7 +7,12 @@
 //!
 //! The blob is the **module's**: a `Private` array of `u32` words whose initializer is the bytes,
 //! zero-padded to 16 bytes ([`module_bytes`]); a function binds no descriptor for it, and the
-//! artifact carries none. A blob past [`MODULE_BYTES`] is refused, naming the constant data.
+//! artifact carries none. A blob past [`MODULE_BYTES`] is refused, naming the constant data,
+//! except that a vertex or fragment stage's blob larger than [`MODULE_BYTES`] and no larger than
+//! [`RENDER_BYTES`] takes a pipeline-owned read-only device-address buffer instead (OneiOS rt
+//! 0036: [`BlobHome::RenderBuffer`], addressed through `PushField::RenderConstantAddress`): the
+//! bytes ride in the artifact, the runtime uploads them once per render pipeline. A compute
+//! blob above the module limit is still refused.
 //!
 //! A pointer into the blob is its `u32` byte offset from the blob's start: a constant global's
 //! address is its blob offset, and GEPs, casts, and `select` are integer operations (the arena
@@ -20,12 +25,37 @@ use crate::memory::leaf::WordMem;
 use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
 use crate::spirv::error::{BResult, BuildError, Dangling};
 use crate::spirv::ids::{GlobalId, Value};
+use crate::pipeline::sym::Stage;
 use crate::spirv::ir::{ConstBits, Constant, MemAccess, StorageClass, Type};
 
-/// The blob a function reads: its bytes, which the module holds.
+/// Where a function's blob lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobHome {
+    /// A pipeline-owned read-only device-address buffer (a vertex or fragment stage's blob
+    /// between [`MODULE_BYTES`] and [`RENDER_BYTES`]).
+    RenderBuffer,
+    /// The module's own `Private` words.
+    Module,
+}
+
+impl BlobHome {
+    /// Keep the accounting and the lowering in agreement about which memory holds the blob.
+    pub fn for_stage(stage: Stage, bytes: u64) -> Self {
+        if matches!(stage, Stage::Vertex | Stage::Fragment)
+            && (MODULE_BYTES + 1..=RENDER_BYTES).contains(&bytes)
+        {
+            return Self::RenderBuffer;
+        }
+        Self::Module
+    }
+}
+
+/// The blob a function reads: its bytes, and where they live. The artifact carries a
+/// render-buffer blob's bytes; a module blob's are in the module's words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlobUse {
     pub bytes: Arc<[u8]>,
+    pub home: BlobHome,
 }
 
 /// The most bytes a blob the module holds may have:
@@ -33,6 +63,9 @@ pub struct BlobUse {
 /// constant up to that size is already a `Private` variable with its initializer, so the module's
 /// blob gives the make no larger initializer than one of those does.
 pub const MODULE_BYTES: u64 = crate::memory::alloca::MAX_UNSHARED;
+
+/// Maximum size of one identity render stage's shared constant buffer.
+pub const RENDER_BYTES: u64 = 1024 * 1024;
 
 /// The bytes the module's words of a blob of `len` bytes cover: `len` rounded up to 16.
 pub fn module_bytes(len: u64) -> u64 {
@@ -46,9 +79,27 @@ pub struct ModuleWords {
     pub words: u32,
 }
 
-/// Declare blob `blob`: the module's words.
-pub fn declare(mb: &mut ModuleBuilder, blob: &BlobUse) -> BResult<ModuleWords> {
-    declare_module(mb, &blob.bytes)
+/// A declared blob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobDecl {
+    /// The actual bounds of the stage's padded device-address buffer.
+    RenderBuffer { bytes: u32, padded: u32 },
+    /// The module's `Private` words.
+    Module(ModuleWords),
+}
+
+/// Declare blob `blob` where it lives.
+pub fn declare(mb: &mut ModuleBuilder, blob: &BlobUse) -> BResult<BlobDecl> {
+    match blob.home {
+        BlobHome::RenderBuffer => {
+            let bytes =
+                u32::try_from(blob.bytes.len()).map_err(|_| BuildError::IdSpaceExhausted)?;
+            let padded = u32::try_from(module_bytes(u64::from(bytes)))
+                .map_err(|_| BuildError::IdSpaceExhausted)?;
+            Ok(BlobDecl::RenderBuffer { bytes, padded })
+        }
+        BlobHome::Module => declare_module(mb, &blob.bytes).map(BlobDecl::Module),
+    }
 }
 
 /// The module's words of `bytes`: a `Private` `u32` array initialized with the bytes'

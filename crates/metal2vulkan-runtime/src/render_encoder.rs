@@ -5961,6 +5961,9 @@ fn fill_push(
                 bytes[at..at + 8].copy_from_slice(&tables.bounds(slot));
             }
             FieldValue::ZeroAddress => bytes[at..at + 8].copy_from_slice(&zero.to_le_bytes()),
+            FieldValue::RenderConstantAddress(address) => {
+                bytes[at..at + 8].copy_from_slice(&address.to_le_bytes());
+            }
             FieldValue::TextureId(slot) => {
                 let id = (tables.texture(slot)).map_or(0, |t| {
                     // An in-place slot's word: bit 31, its colour, and its own element's index,

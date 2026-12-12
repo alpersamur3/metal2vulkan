@@ -893,6 +893,7 @@ codec_enum! {
         DepthRangeFold,
         GroupCountsAddress,
         FetchedPlane { color },
+        RenderConstantAddress(f0),
     }
     Symbol { Binding(f0), DescriptorSet(f0), Location(f0), Component(f0), SpecId(f0) }
 }
@@ -1256,7 +1257,7 @@ codec_enum! {
 codec_struct! {
     RelocatableModule { words, relocs, requirements }
     FunctionArtifact {
-        key, module, interface, facts, subgroup, reconvergence, precision, strategies,
+        key, module, interface, facts, subgroup, reconvergence, precision, strategies, blob,
         requirements, variant_bits, profile, kernel, reflection, slot_writes, stats,
     }
     StageReflection { bindings, attributes }
@@ -1294,7 +1295,7 @@ codec_struct! {
     }
     StageModule {
         stage, entry_point, spirv, specialization, required_subgroup_size, stage_flags,
-        reconvergence, precision_notes, strategies, rounded_colors, own_pixel_textures,
+        reconvergence, precision_notes, strategies, constant_blob, rounded_colors, own_pixel_textures,
         private_bytes, stats, in_place_colors, in_place_textures,
     }
     SpecializationLayout { constants }

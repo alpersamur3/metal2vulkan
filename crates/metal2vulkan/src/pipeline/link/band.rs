@@ -380,6 +380,7 @@ impl LineBand {
                     reconvergence: Reconvergence::Guaranteed,
                     precision_notes: Vec::new(),
                     strategies: StrategyCensus::default(),
+                    constant_blob: None,
                     rounded_colors: Vec::new(),
                     own_pixel_textures: Vec::new(),
                     in_place_colors: Vec::new(),

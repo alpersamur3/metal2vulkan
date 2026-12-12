@@ -140,6 +140,9 @@ pub struct StageModule {
     pub precision_notes: Vec<PrecisionNote>,
     /// Which lowering strategies produced the module (coverage gate).
     pub strategies: StrategyCensus,
+    /// The constant data this stage reads from its `Synthetic(ConstantBlob)` binding or its
+    /// pushed render constant buffer address. Each stage has its own.
+    pub constant_blob: Option<Arc<[u8]>>,
     /// The color attachments whose float writes this fragment stage rounds in the shader
     /// (`StageIo::rounded_colors`), sorted: a half-float attachment of a pipeline under
     /// `TextureWriteRoundingMode::NearestEven`, whose rounding no device's conversion gives. Each

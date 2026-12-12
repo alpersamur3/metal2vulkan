@@ -20,11 +20,12 @@ use crate::air::ir::{CastOp, Const, Inst, InstId, InstKind, Value, ValueId};
 use crate::error::{AccessCause, DiagName, Error, IdentityCause, Unsupported};
 use crate::lower::emit::EmitCx;
 use crate::lower::select::SelectCx;
-use crate::memory::blob::{BlobUse, ModuleWords, MODULE_BYTES};
+use crate::memory::blob::{BlobDecl, BlobHome, BlobUse, ModuleWords, MODULE_BYTES};
 use crate::memory::contain;
 use crate::memory::leaf::{self, k32, Leaf, WordMem};
 use crate::memory::plan::{ConstGlobalForm, MemoryPlan};
 use crate::memory::provenance::{OffsetRange, Repr, RootSetId};
+use crate::pipeline::sym::PushField;
 use crate::spirv::builder::FunctionBuilder;
 use crate::spirv::error::BResult;
 use crate::spirv::ids::{DemoteTy, Value as SValue};
@@ -32,6 +33,7 @@ use crate::spirv::ir::BinOp;
 
 use super::emit::index_u32;
 use super::local::LocalPtr;
+use super::psb::PsbMem;
 use super::root_sets::SetFacts;
 use super::{is_ptr_ty, operand, refuse, GepTerms};
 
@@ -144,9 +146,11 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<Option<DemoteTy>, 
 }
 
 /// Record that the function reads the blob, its bytes shared with the memory plan's: the module's
-/// words, with no descriptor. A blob past [`MODULE_BYTES`] is refused here, at the first read
-/// through memory, naming its size (`Unsupported{IdentityDomains}`, not implemented: the module
-/// holds no such blob's words).
+/// words, or, for a vertex or fragment stage's blob past [`MODULE_BYTES`] and within
+/// `RENDER_BYTES`, a pipeline-owned read-only buffer addressed through
+/// `PushField::RenderConstantAddress` (neither needs a descriptor). Any other blob past
+/// [`MODULE_BYTES`] is refused here, at the first read through memory, naming its size
+/// (`Unsupported{IdentityDomains}`, not implemented: the module holds no such blob's words).
 pub fn use_blob(cx: &mut SelectCx<'_>) -> Result<(), Error> {
     if cx.families.access.blob.is_some() {
         return Ok(());
@@ -156,13 +160,18 @@ pub fn use_blob(cx: &mut SelectCx<'_>) -> Result<(), Error> {
         None => return Err(cx.invariant("a blob pointer without a blob")),
     };
     let len = bytes.len() as u64;
-    if len > MODULE_BYTES {
+    let home = BlobHome::for_stage(cx.stage, len);
+    if home == BlobHome::RenderBuffer {
+        cx.push
+            .insert(PushField::RenderConstantAddress(bytes.len() as u32));
+    }
+    if home == BlobHome::Module && len > MODULE_BYTES {
         let form = format!("constant data of {len} bytes read through memory");
         return Err(Unsupported::identity(IdentityCause::ConstantBlob)
             .naming(DiagName::new(form))
             .into());
     }
-    cx.families.access.blob = Some(BlobUse { bytes });
+    cx.families.access.blob = Some(BlobUse { bytes, home });
     Ok(())
 }
 
@@ -311,19 +320,46 @@ pub fn load_at(
     let Some(decl) = cx.decl.families.access.blob else {
         return Err(cx.fail("the constant blob is not declared"));
     };
-    load_decl(fb, decl, leaf, off)
+    let base = render_base(cx, fb, decl)?;
+    load_decl(fb, decl, base, leaf, off)
 }
 
-/// Load `leaf` at byte offset `off` of the declared blob `words`, contained.
+/// Load a render buffer's pushed address before any switch-at-use branches.
+pub(super) fn render_base(
+    cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    decl: BlobDecl,
+) -> BResult<Option<SValue>> {
+    if let BlobDecl::RenderBuffer { bytes, .. } = decl {
+        return cx
+            .push_field(fb, PushField::RenderConstantAddress(bytes))
+            .map(Some);
+    }
+    Ok(None)
+}
+
+/// Load a leaf contained in its declared blob, independently of its storage.
 pub fn load_decl(
     fb: &mut FunctionBuilder<'_>,
-    mut words: ModuleWords,
+    decl: BlobDecl,
+    base: Option<SValue>,
     leaf: &Leaf,
     off: SValue,
 ) -> BResult<SValue> {
     // The blob is read-only: its words are the same on every load, which stay plain.
-    let size = k32(fb, words.words.saturating_mul(4))?;
-    contained(fb, &mut words, leaf, off, size)
+    match decl {
+        BlobDecl::RenderBuffer { padded, .. } => {
+            let base = base.ok_or(crate::spirv::error::BuildError::Dangling(
+                crate::spirv::error::Dangling::Value(off),
+            ))?;
+            let size = k32(fb, padded)?;
+            contained(fb, &mut PsbMem::at(base).read_only(true), leaf, off, size)
+        }
+        BlobDecl::Module(mut words) => {
+            let size = k32(fb, words.words.saturating_mul(4))?;
+            contained(fb, &mut words, leaf, off, size)
+        }
+    }
 }
 
 /// Load `leaf` at byte offset `off` of `mem`, whose bytes number `size`: the leaf, or zero where

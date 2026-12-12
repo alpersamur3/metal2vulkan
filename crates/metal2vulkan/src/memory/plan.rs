@@ -898,7 +898,13 @@ impl Planner<'_> {
         };
         let in_blob = |c: &&ConstGlobalPlan| matches!(c.form, ConstGlobalForm::Blob { .. });
         if let Some(blob) = blob {
-            if consts.iter().filter(in_blob).any(run_time) {
+            let home = super::blob::BlobHome::for_stage(
+                super::static_root::stage_of(self.e),
+                blob.bytes.len() as u64,
+            );
+            if home == super::blob::BlobHome::Module
+                && consts.iter().filter(in_blob).any(run_time)
+            {
                 let size = super::blob::module_bytes(blob.bytes.len() as u64);
                 bytes = bytes.saturating_add(size);
             }

@@ -1666,6 +1666,8 @@ fn stage_module(c: &CompiledFunction, linked: &Linked, i: usize) -> Result<Stage
         reconvergence: a.reconvergence,
         precision_notes,
         strategies: a.strategies.clone(),
+        // Each stage carries its own blob, whether descriptor-bound or device-addressed.
+        constant_blob: a.blob.clone(),
         rounded_colors,
         own_pixel_textures: a.interface.own_pixel_textures.clone(),
         in_place_colors: a.interface.in_place_colors.clone(),

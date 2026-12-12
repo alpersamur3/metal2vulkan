@@ -180,3 +180,8 @@ pub use vertex::{PulledAttribute, VertexAttribute, VertexBinding, VertexInputSta
 
 #[cfg(test)]
 mod api_tests;
+
+/// Smallest blob stored in a pipeline-owned identity render buffer.
+pub const RENDER_CONSTANT_MIN: usize = crate::memory::blob::MODULE_BYTES as usize + 1;
+/// Largest blob stored in a pipeline-owned identity render buffer.
+pub const RENDER_CONSTANT_MAX: usize = crate::memory::blob::RENDER_BYTES as usize;
