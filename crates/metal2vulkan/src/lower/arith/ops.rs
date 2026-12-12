@@ -621,7 +621,12 @@ pub fn int_to_float(
         };
         return narrow::round(fb, to, r);
     }
-    let op = if signed {
+    // An unsigned integer narrower than its container is held zero-extended, its container's top
+    // bit clear, so the signed conversion of the container is the same value: it is converted so.
+    // A driver's compiler may reason about the unsigned conversion of a narrow load and get it
+    // wrong: Qualcomm's (Adreno 750, E031.45) folds a `>=` of `OpConvertUToF` of a zero-extended
+    // 8- or 16-bit load and a constant that is not an integer to true.
+    let op = if signed || from.bits() < from.container() {
         ConvOp::ConvertSToF
     } else {
         ConvOp::ConvertUToF
