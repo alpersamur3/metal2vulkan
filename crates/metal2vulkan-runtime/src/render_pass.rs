@@ -10,7 +10,7 @@
 //!   input attachment of the same index too, in the general layout, the one Vulkan leaves a colour
 //!   and input attachment of one subpass (`VUID-VkSubpassDescription2-layout-02528`), and depends
 //!   on itself, from colour attachment writes to input attachment reads, by region, so a barrier
-//!   may be recorded inside it. A single-sample pass of this form with two or more colour
+//!   may be recorded inside it. A single-sample pass of this form with one or more colour
 //!   attachments prepends an empty subpass 0 that references the pass's attachments and feeds the
 //!   drawing subpass (subpass 1) through a by-region dependency, so attachment loads complete in
 //!   subpass 0 and tile-based renderers stay on their on-chip tile path across load and input
@@ -193,7 +193,7 @@ impl Shape {
     }
 
     /// Whether this render pass object prepends an empty subpass 0 before its drawing subpass:
-    /// a single-sample pass of the own inputs form with two or more colour attachments.
+    /// a single-sample pass of the own inputs form with one or more colour attachments.
     ///
     /// Single-sample passes have no resolve attachments, so a pipeline's compatibility object and
     /// each pass's object keep identical attachment references across both subpasses (Vulkan 1.4,
@@ -202,7 +202,7 @@ impl Shape {
     /// path across load and `subpassLoad`.
     pub(crate) fn two_subpasses(&self) -> bool {
         self.inputs.is_some()
-            && self.colors.iter().flatten().count() >= 2
+            && self.colors.iter().flatten().count() >= 1
             && self.resolves.is_empty()
             && self.depth_stencil_resolve.is_none()
             && (self.attachments.iter()).all(|a| a.samples == vk::SampleCountFlags::TYPE_1)
