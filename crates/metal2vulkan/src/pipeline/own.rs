@@ -300,14 +300,20 @@ mod tests {
         assert!(!profiles.is_empty(), "no committed profile");
     }
 
-    /// Both `RGB8_444_2P` helper draws emit valid relocated SPIR-V (vertex and fragment modules,
+    /// Each `RGB8_444_2P` and `RGB8_420_2P` helper draw emits valid relocated SPIR-V (vertex and fragment modules,
     /// with set 1 and set 2 bindings) passing `spirv-val` on every committed profile.
     #[test]
     fn ycbcr_draws_are_valid_on_every_committed_profile() {
         let profiles = crate::spirv::testing::committed_profiles().expect("the profiles");
         let vert = samples::triangle().expect("the vertex module");
         for (stem, profile) in &profiles {
-            for draw in [YCbCrDraw::StoreRgb84442p, YCbCrDraw::LoadRgb84442p] {
+            for draw in [
+                YCbCrDraw::StoreRgb84442p,
+                YCbCrDraw::LoadRgb84442p,
+                YCbCrDraw::StoreRgb84202pLuma,
+                YCbCrDraw::StoreRgb84202pChroma,
+                YCbCrDraw::LoadRgb84202p,
+            ] {
                 let frag = samples::ycbcr_fragment(draw).expect("the fragment module");
                 let modules = own_ycbcr_draw(draw, profile)
                     .unwrap_or_else(|e| panic!("{stem} ({draw:?}): {e}"));

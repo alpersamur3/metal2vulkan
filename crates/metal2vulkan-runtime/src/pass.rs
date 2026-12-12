@@ -737,8 +737,12 @@ impl StandIn {
     }
 }
 
-/// Backing `RGBA32Float` render target and plane attachments for an `RGB8_444_2P` color attachment.
+/// Backing `RGBA32Float` render target and plane attachments for an `RGB8_444_2P` or
+/// `RGB8_420_2P` color attachment (`crate::texture::renders_planes`).
 pub(crate) struct YCbCrTarget {
+    /// Whether the chroma plane is half the luma's size along both axes (`RGB8_420_2P`): its
+    /// store is a draw of its own over the chroma plane, after the luma's.
+    pub(crate) halved: bool,
     pub(crate) rt: Texture,
     pub(crate) rt_index: u32,
     pub(crate) chroma: Texture,
@@ -750,7 +754,12 @@ pub(crate) struct YCbCrTarget {
     /// recording after the first layout barrier and `end()` are infallible.
     pub(crate) load_push: [u8; 8],
     pub(crate) store_push: [u8; 8],
+    /// The load draw's pipeline, where the pass loads.
+    pub(crate) load_pipe: vk::Pipeline,
+    /// The store draw's pipeline (`RGB8_420_2P`: the luma's), where the pass stores.
     pub(crate) store_pipe: vk::Pipeline,
+    /// `RGB8_420_2P`'s chroma store draw: its pipeline and its block's address.
+    pub(crate) chroma_store: Option<(vk::Pipeline, [u8; 8])>,
 }
 
 /// One attachment of a checked pass.
@@ -1033,10 +1042,11 @@ impl Pass {
     ///
     /// Err: [`Refusal::OtherDevice`] for another device's texture or visibility result buffer;
     /// [`Refusal::AttachmentUsage`]; [`Refusal::AttachmentPlace`]; [`Refusal::AttachmentFormat`];
-    /// [`Refusal::TextureIndex`] where an `RGB8_444_2P` attachment no longer owns its index;
+    /// [`Refusal::TextureIndex`] where an `RGB8_444_2P` or `RGB8_420_2P` attachment no longer owns
+    /// its index;
     /// [`Refusal::ResolveTexture`]; [`Refusal::ResolveFormat`]; [`Refusal::NoAttachmentPass`];
     /// [`Refusal::SamplePositions`]; [`Gap::RenderPass`]; what a marked plane's stand-in refuses
-    /// (`TextureObject::stand_in`); what allocating an `RGB8_444_2P` backing target refuses;
+    /// (`TextureObject::stand_in`); what allocating such an attachment's backing target refuses;
     /// [`Error::Vulkan`] where an attachment's view, a stand-in, or a backing target cannot be
     /// made.
     pub(crate) fn check(device: &crate::Device, d: &RenderPassDescriptor) -> Result<Pass, Error> {
@@ -1078,7 +1088,7 @@ impl Pass {
                     pixel_format: pf,
                 }));
             }
-            let (attachment, ycbcr) = if pf == PixelFormat::RGB84442P {
+            let (attachment, ycbcr) = if crate::texture::renders_planes(pf) {
                 if c.level != 0 || c.slice != 0 || c.depth_plane != 0 || layers != 1 {
                     return Err(Error::Refused(Refusal::AttachmentPlace {
                         level: c.level,
@@ -1093,6 +1103,7 @@ impl Pass {
                         (
                             rt_att,
                             Some(Box::new(YCbCrTarget {
+                                halved: pf == PixelFormat::RGB84202P,
                                 rt,
                                 rt_index,
                                 chroma,
@@ -1102,7 +1113,9 @@ impl Pass {
                                 store: c.store_action != StoreAction::DontCare,
                                 load_push: [0; 8],
                                 store_push: [0; 8],
+                                load_pipe: vk::Pipeline::null(),
                                 store_pipe: vk::Pipeline::null(),
+                                chroma_store: None,
                             })),
                         )
                     }

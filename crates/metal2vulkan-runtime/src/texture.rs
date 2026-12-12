@@ -318,6 +318,13 @@ struct Planes {
     render_target: Mutex<Option<Texture>>,
 }
 
+/// Whether a two-plane YCbCr texture of `pf` held as its planes renders: through a private
+/// `RGBA32Float` image of its own, which helper draws load from and store into its planes
+/// (`RGB8_444_2P` and `RGB8_420_2P`, whose texels are the planes' codes).
+pub(crate) fn renders_planes(pf: PixelFormat) -> bool {
+    matches!(pf, PixelFormat::RGB84442P | PixelFormat::RGB84202P)
+}
+
 impl Drop for Planes {
     fn drop(&mut self) {
         if let Some(element) = self.element {
@@ -6085,8 +6092,9 @@ impl Texture {
         self.view(pixel_format, texture_type, levels, slices, swizzle, index)
     }
 
-    /// Lazily allocates and returns `(rgba32f_rt, chroma, rt_set1_index)` for an `RGB8_444_2P`
-    /// texture with `RenderTarget` usage; `Ok(None)` for any other format. Places `rt`'s sampled
+    /// Lazily allocates and returns `(rgba32f_rt, chroma, rt_set1_index)` for an `RGB8_444_2P` or
+    /// `RGB8_420_2P` texture with `RenderTarget` usage ([`renders_planes`]); `Ok(None)` for any
+    /// other format. Places `rt`'s sampled
     /// view in the luma texture's second set-1 element (`luma_index + TEXTURES`), requiring no
     /// extra consumer texture index.
     pub(crate) fn ycbcr_render_target(
@@ -6094,7 +6102,7 @@ impl Texture {
         device: &Device,
     ) -> Result<Option<(Texture, Texture, u32)>, Error> {
         let d = &self.inner.descriptor;
-        if d.pixel_format != PixelFormat::RGB84442P {
+        if !renders_planes(d.pixel_format) {
             return Ok(None);
         }
         if !d.usage.contains(TextureUsage::RENDER_TARGET) {
@@ -8648,23 +8656,24 @@ impl Buffer {
         }
         // A plane texture holds no image a pass renders or a shader writes (Vulkan's YCbCr
         // conversion image takes neither an attachment nor a storage view), except `RGB8_444_2P`
-        // which renders via a lazy private `RGBA32Float` target and repacks both planes at store.
-        // For other formats a descriptor declaring those usages beside `ShaderRead` drops them
-        // (Photos on iOS 26.1 asks for `RGB8_420_2P` with all three usages and only samples it,
-        // tiann/iDroid#193).
-        let renders_444 = pf == PixelFormat::RGB84442P;
-        let dropped_bits = match renders_444 {
+        // and `RGB8_420_2P`, which render via a lazy private `RGBA32Float` target and repack both
+        // planes at store ([`renders_planes`]). For other formats a descriptor declaring those
+        // usages beside `ShaderRead` drops them. Photos on iOS 26.1 asks for `RGB8_420_2P` with
+        // all three usages and only samples it (tiann/iDroid#193); the camera's capture asks for
+        // one with `ShaderWrite | RenderTarget | PixelFormatView` and renders into it.
+        let renders = renders_planes(pf);
+        let dropped_bits = match renders {
             true => TextureUsage::SHADER_WRITE,
             false => TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE,
         };
         let declared = d.usage & dropped_bits;
         if !declared.is_empty() {
-            // A descriptor that asks only to write or render (except `RGB8_444_2P` render target)
-            // is still refused: made as its planes alone it would answer an empty usage, which
+            // A descriptor that asks only to write or render (but a render target of a format
+            // that renders through its floats) is still refused: made as its planes alone it would answer an empty usage, which
             // `attachment` reads as Metal's Unknown, and a color pass could attach its luma plane
             // alone.
             if !d.usage.contains(TextureUsage::SHADER_READ)
-                && !(renders_444 && d.usage.contains(TextureUsage::RENDER_TARGET))
+                && !(renders && d.usage.contains(TextureUsage::RENDER_TARGET))
             {
                 let cause = if declared.contains(TextureUsage::RENDER_TARGET) {
                     YCbCrPlanesGap::RenderTarget
@@ -8688,7 +8697,7 @@ impl Buffer {
             }));
         }
         let word = TextureWord::of_ycbcr(pf, d.swizzle, range, matrix).ok_or_else(gap)?;
-        let keep_rt = renders_444 && d.usage.contains(TextureUsage::RENDER_TARGET);
+        let keep_rt = renders && d.usage.contains(TextureUsage::RENDER_TARGET);
         let plane_usage = match keep_rt {
             true => TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET,
             false => TextureUsage::SHADER_READ,
