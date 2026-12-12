@@ -165,8 +165,9 @@ mod words;
 
 pub use atomic::TexAtomic;
 pub(crate) use emit::{
-    dispatch, heap_element, identity_word, live_or_zero, rgb9e5_word, slot_image, with_word,
-    NullLeaf, SRGB_DECODE_WORDS,
+    dispatch, heap_element, heap_element_index, identity_id, identity_word, live_or_zero,
+    occupancy_live, rgb9e5_word, slot_image, with_word, zero_of_demote, NullLeaf,
+    SRGB_DECODE_WORDS,
 };
 pub use emit::{emit, held_texel, to_image};
 pub(crate) use slot::depth_comparison;
@@ -836,6 +837,9 @@ pub struct TexturePlan {
     pub heap_uses: u32,
     /// The texture buffers held as words the function's accesses reach (`words`).
     pub words: words::WordsPlan,
+    /// Guard set-1 and set-2 accesses against the occupancy bitset because the device lacks
+    /// `VK_EXT_robustness2::nullDescriptor`.
+    pub check_occupancy: bool,
 }
 
 impl TexturePlan {
@@ -878,6 +882,9 @@ pub struct Declared {
     /// The input attachment of each color the function reads in place, by color
     /// (`FragmentPlan::inputs`, `fragment::input`).
     pub inputs: BTreeMap<u32, GlobalId>,
+    /// Set 1's live-slot occupancy bitset view (binding 7), declared when `check_occupancy` holds
+    /// and the function declares any set-1 or set-2 image or texel-buffer array.
+    pub occupancy: Option<crate::memory::views::View>,
 }
 
 /// Declare the set-1 heap arrays the plan's texture slots, sampled classes, fetched colour
@@ -977,6 +984,18 @@ pub fn declare(
         };
         let operands = (coherence, volatile && !volatile_decorated(plan));
         d.words = words::declare(mb, w, &mut d.heap, &mut array, operands)?;
+    }
+    if plan.families.texture.check_occupancy && (!d.heap.is_empty() || d.planes.is_some()) {
+        d.occupancy = Some(crate::memory::views::declare_at(
+            mb,
+            crate::pipeline::sym::ResourceSlot {
+                stage: plan.stage,
+                kind: crate::pipeline::sym::ResourceKind::Heap(
+                    crate::pipeline::sym::HandleClass::Occupancy,
+                ),
+                index: 0,
+            },
+        )?);
     }
     Ok(d)
 }

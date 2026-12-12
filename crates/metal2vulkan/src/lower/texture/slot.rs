@@ -1159,6 +1159,7 @@ pub(crate) fn depth_comparison(cx: &mut SelectCx<'_>) {
 /// Complete the texture family's plan: declare every slot the function reads, writes, or
 /// queries, or whose faces it fetches, and contribute its descriptors and runtime facts.
 pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+    cx.families.texture.check_occupancy = !cx.profile.fields().descriptors.null_descriptor;
     let mut facts = Vec::new();
     let mut push = Vec::new();
     let mut decls = Vec::new();

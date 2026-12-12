@@ -724,10 +724,12 @@ impl Device {
             .push_next(&mut vulkan11)
             .push_next(&mut vulkan12)
             .push_next(&mut vulkan13)
-            .push_next(&mut robustness2)
             .push_next(&mut line_rasterization);
         // An optional extension's structure goes in only where the extension is enabled.
         let enabled = |name: &std::ffi::CStr| capabilities.extensions.contains(&name);
+        if enabled(ash::ext::robustness2::NAME) {
+            features = features.push_next(&mut robustness2);
+        }
         if enabled(ash::khr::shader_maximal_reconvergence::NAME) {
             features = features.push_next(&mut maximal_reconvergence);
         }
@@ -1833,7 +1835,11 @@ unsafe fn objects(
     // SAFETY: the device is live.
     let made = unsafe { Done::new(device) }.and_then(|mut done| {
         // SAFETY: the device is live, with the floor's features.
-        let arrays = match unsafe { Arrays::new(device, counters, (buffers, planes, inputs)) } {
+        let null_fallback = (capabilities.features.robustness2.null_descriptor != vk::TRUE)
+            .then_some((&capabilities.memory, capabilities.queue_family));
+        let arrays = match unsafe {
+            Arrays::new(device, counters, (buffers, planes, inputs), null_fallback)
+        } {
             Ok(arrays) => arrays,
             Err(error) => {
                 // SAFETY: the completion objects are unused.

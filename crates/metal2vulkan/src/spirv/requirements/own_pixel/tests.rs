@@ -123,6 +123,8 @@ enum Identity {
     Stored,
     /// Its low word plus one indexes the array too, a fetch at the pixel of another element.
     NextElement,
+    /// A bounded element used for both metadata and a different image access.
+    EscapedGuard,
     /// Its low word loaded through an access chain into its member's words, which indexes the
     /// array for the fetch.
     Within,
@@ -207,6 +209,17 @@ fn identity_module(how: Identity) -> TypedModule {
             images,
         )
         .expect("array");
+    let occupancy = (how == Identity::EscapedGuard).then(|| {
+        crate::memory::views::declare_at(
+            &mut b,
+            ResourceSlot {
+                stage: Stage::Fragment,
+                kind: ResourceKind::Heap(HandleClass::Occupancy),
+                index: 0,
+            },
+        )
+        .expect("occupancy")
+    });
     for (slot, offset) in [(0, 0), (1, 8)] {
         b.push_member(PushField::SlotGuestBase(texture_slot(slot)), uvec2, offset)
             .expect("member");
@@ -276,7 +289,11 @@ fn identity_module(how: Identity) -> TypedModule {
                 .expect("if");
             *merged.0.first().expect("phi")
         }
-        Identity::Fetch | Identity::Stored | Identity::NextElement | Identity::Within => id0,
+        Identity::Fetch
+        | Identity::Stored
+        | Identity::NextElement
+        | Identity::EscapedGuard
+        | Identity::Within => id0,
     };
     let mut low0 = low_word(&mut f, id0);
     if how == Identity::Within {
@@ -319,6 +336,19 @@ fn identity_module(how: Identity) -> TypedModule {
         | Identity::Phi
         | Identity::TailInCoordinate => {}
         Identity::Stored => f.store(private, id0, MemAccess::default()).expect("store"),
+        Identity::EscapedGuard => {
+            let cap = scalar(&mut f, u32_, 131_072);
+            let bounded = f.binary(BinOp::ULessThan, low0, cap).expect("in bounds");
+            let safe = f.select(bounded, low0, zero).expect("guarded element");
+            let five = scalar(&mut f, u32_, 5);
+            let word = f
+                .binary(BinOp::ShiftRightLogical, safe, five)
+                .expect("word");
+            crate::memory::views::read_word(&mut f, occupancy.expect("occupancy"), word)
+                .expect("read");
+            let other = element(&mut f, word);
+            f.fetch(other, coord, &ops).expect("other fetch");
+        }
         Identity::NextElement => {
             let next = f.binary(BinOp::IAdd, low0, one).expect("next");
             let next = element(&mut f, next);
@@ -359,6 +389,7 @@ fn under_the_identity_domains_a_slots_element_is_its_binding() {
         (Identity::Fetch, &[][..], &[0, 1][..]),
         (Identity::Stored, &[][..], &[1][..]),
         (Identity::NextElement, &[][..], &[1][..]),
+        (Identity::EscapedGuard, &[][..], &[1][..]),
         (Identity::Within, &[][..], &[1][..]),
         (Identity::Folded, &[][..], &[0, 1][..]),
         (Identity::FoldedSwapped, &[][..], &[0, 1][..]),

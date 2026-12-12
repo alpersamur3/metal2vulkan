@@ -145,6 +145,9 @@ pub enum HandleClass {
     /// The visible-function tables an argument buffer can name: a read-only storage buffer of
     /// one table's words (`pipeline::table`) per element.
     FunctionTable,
+    /// Set 1's resource-occupancy bitset on devices without `nullDescriptor` (binding 7): a
+    /// read-only storage buffer of `u32` words marking each owned image and texel-buffer slot.
+    Occupancy,
 }
 
 impl HandleClass {
@@ -162,9 +165,10 @@ impl HandleClass {
             HandleClass::Sampler { compare, integer } => {
                 Some(crate::metal::sampler::SamplerUse::new(compare, integer))
             }
-            HandleClass::Image(_) | HandleClass::SecondPlane(_) | HandleClass::FunctionTable => {
-                None
-            }
+            HandleClass::Image(_)
+            | HandleClass::SecondPlane(_)
+            | HandleClass::FunctionTable
+            | HandleClass::Occupancy => None,
         }
     }
 }

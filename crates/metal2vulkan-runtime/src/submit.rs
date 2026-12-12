@@ -3110,7 +3110,8 @@ fn submit(core: &Core, value: u64, alone: Option<u64>, mut uploads: Vec<Upload>,
         .collect();
     // An upload begun for textures gone before their move records nothing; one is kept, or begun,
     // for the copies into textures over a buffer in an image of their own.
-    let sides = !overs.is_empty() || !backs.is_empty();
+    let occupancy = core.arrays.occupancy_update();
+    let sides = !overs.is_empty() || !backs.is_empty() || occupancy.is_some();
     // The first failed call, which loses the device.
     let mut ok: Result<(), DeviceLoss> = lost.map_or(Ok(()), Err);
     let mut empty = None;
@@ -3138,6 +3139,12 @@ fn submit(core: &Core, value: u64, alone: Option<u64>, mut uploads: Vec<Upload>,
         (false, None) => {}
     }
     let mut uploads = kept;
+    if let (Some((buffer, offset, bytes)), Some(first)) = (occupancy, uploads.first()) {
+        // A shader may still read the word of an adjacent slot in the preceding submission.
+        // The upload barrier below makes this update visible to the new submission's shaders.
+        record::barrier(device, first.command, Reach::Commands);
+        unsafe { device.cmd_update_buffer(first.command, buffer, offset, &bytes) };
+    }
     order_fills(core, &uploads);
     // For the device tests: the group's first segment waits for the test's semaphore
     // (`Work::hold_next`).

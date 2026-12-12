@@ -147,6 +147,7 @@ impl DeviceProfile {
             l.max_per_stage_resources,
         ];
         f.enabled.features.contains(&VkFeature::PipelineRobustness)
+            && f.descriptors.null_descriptor
             && l.robust_buffer_access2
             && l.robust_buffer_access_update_after_bind
             && buffers.iter().all(|&limit| limit >= KERNEL_BUFFER_BINDINGS)
@@ -160,7 +161,8 @@ impl DeviceProfile {
     /// and per set, 262,144 sampled images (the sampled-image array's textures and second
     /// elements, the uniform texel buffers, and the second planes, 65,536 each); per stage, the
     /// resources those, 196,608 storage images (the storage-image array's textures and level
-    /// elements and the storage texel buffers) and the device's `maxColorAttachments`; and in all
+    /// elements and the storage texel buffers), the occupancy buffer without native nulls,
+    /// and the device's `maxColorAttachments`; and in all
     /// pools those with 24,000 sampler descriptors. A device that answers otherwise holds no such
     /// array: the format mapping refuses it a texture of a format held in two planes, naming the
     /// first limit it misses, and a layout whose stages read a second plane is refused the same
@@ -178,7 +180,8 @@ impl DeviceProfile {
             SECOND_PLANE_SAMPLED_IMAGES as SAMPLED,
         };
         let l = &self.fields.limits;
-        let resources = (SAMPLED + STORAGE).saturating_add(l.max_color_attachments);
+        let arrays = SAMPLED + STORAGE + u32::from(!self.fields.descriptors.null_descriptor);
+        let resources = arrays.saturating_add(l.max_color_attachments);
         [
             (
                 VkLimit::MaxPerStageDescriptorUpdateAfterBindSampledImages,
@@ -197,7 +200,7 @@ impl DeviceProfile {
             ),
             (
                 VkLimit::MaxUpdateAfterBindDescriptorsInAllPools,
-                SAMPLED + STORAGE + SAMPLERS,
+                arrays + SAMPLERS,
                 l.max_update_after_bind_descriptors_in_all_pools,
             ),
         ]

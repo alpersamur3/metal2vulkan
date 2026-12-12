@@ -839,7 +839,7 @@ codec_enum! {
     SampledType { Float, Sint, Uint, Uint64 }
     ImageAccess { Sampled, Storage }
     StorageFormatClass { NotStorage, Unknown, Format(f0) }
-    HandleClass { Image(f0), SecondPlane(f0), Sampler { compare, integer }, FunctionTable }
+    HandleClass { Image(f0), SecondPlane(f0), Sampler { compare, integer }, FunctionTable, Occupancy }
     SyntheticBinding {
         Imageblock, FunctionTableDirectory, TileMemory, FunctionTableSnapshot,
     }

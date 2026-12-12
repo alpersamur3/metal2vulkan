@@ -273,7 +273,7 @@ fn resources(plan: &Plan, init: &[Vec<u8>], class: BicubicTexels, pf: PixelForma
     identity_harness::address(&mut buffers);
     let ids = BTreeMap::from([(
         TEXTURE,
-        identity_harness::resource_id(0, identity_harness::word(pf)),
+        identity_harness::resource_id(1, identity_harness::word(pf)),
     )]);
     let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
     for f in &plan.push.fields {
@@ -304,13 +304,15 @@ fn resources(plan: &Plan, init: &[Vec<u8>], class: BicubicTexels, pf: PixelForma
 /// must agree: buffer 1's `float4`s.
 fn run(m: &TypedModule, res: &Resources, image: &Image, groups: u32) -> Vec<[f32; 4]> {
     let mut outs = Vec::new();
+    let null = Image::new(image.slot, [1, 1, 1], 1, 1, 1);
+    let placed = image.clone().at_element(1);
     for order in [Order::Forward, Order::Reverse] {
         let cfg = Config {
             workgroups: [groups, 1, 1],
             order,
             ..Config::default()
         };
-        let (o, _) = run_with_images(m, &cfg, res.clone(), vec![image.clone()])
+        let (o, _) = run_with_images(m, &cfg, res.clone(), vec![null.clone(), placed.clone()])
             .unwrap_or_else(|e| panic!("interpreter: {e:?}"));
         outs.push(o.buffers);
     }

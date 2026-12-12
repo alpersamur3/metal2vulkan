@@ -782,7 +782,13 @@ impl Bare {
         content: &Content,
     ) -> Result<(Vec<Module>, Vec<Module>), Error> {
         let mesh = content.mesh;
-        let (of_bare, _) = draws(bare, window, content.made_for.0, mesh.is_some())?;
+        let occupancy = !core
+            .translator
+            .profile()
+            .enabled()
+            .features
+            .contains(&metal2vulkan::device::VkFeature::NullDescriptor);
+        let (of_bare, _) = draws(bare, window, content.made_for.0, mesh.is_some(), occupancy)?;
         let agree = !of_bare.inputs
             && of_bare.buffers == own.buffers
             && of_bare.textures == own.textures
@@ -1329,9 +1335,15 @@ fn draws(
     (nonzero_first_instance, window): (bool, u32),
     arrays: u8,
     mesh: bool,
+    occupancy: bool,
 ) -> Result<(Draws, Numbering), Error> {
     let translated = &pipeline.interface;
-    if !pipeline.layout.sets.iter().all(of_the_device) {
+    if !pipeline
+        .layout
+        .sets
+        .iter()
+        .all(|set| of_the_device(set, occupancy))
+    {
         return Err(draw_input(DrawInputCause::DescriptorSet));
     }
     let table = |stage| match (stage, mesh) {
@@ -2253,8 +2265,18 @@ impl RenderCompiled {
             .supports_non_zero_first_instance;
         let window = translator.profile().push_window();
         let window = (nonzero_first_instance, window);
-        let (mut draws, (numbered, constexprs)) =
-            draws(pipeline, window, content.made_for.0, mesh.is_some())?;
+        let occupancy = !translator
+            .profile()
+            .enabled()
+            .features
+            .contains(&metal2vulkan::device::VkFeature::NullDescriptor);
+        let (mut draws, (numbered, constexprs)) = draws(
+            pipeline,
+            window,
+            content.made_for.0,
+            mesh.is_some(),
+            occupancy,
+        )?;
         // Set 2 is in a pipeline's layout only on a device that holds its layout, whose profile
         // makes such a texture.
         if draws.planes && core.planes_layout.is_none() {

@@ -472,12 +472,48 @@ fn element_word(
 
 /// The site of [`Words`] `w`: the routine's access where the texture's word names a format held
 /// as words, else `w.native`'s.
-pub(super) fn emit(
-    cx: &mut EmitCx<'_>,
+pub(super) fn emit<'c>(
+    cx: &mut EmitCx<'c>,
     fb: &mut FunctionBuilder<'_>,
     w: &Words,
 ) -> BResult<Option<SValue>> {
     let (element, word) = element_word(cx, fb, w.image)?;
+    let base_word = match w.storage {
+        true => crate::pipeline::OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
+        false => crate::pipeline::OCCUPANCY_UNIFORM_TEXEL_WORD_BASE,
+    };
+    if let Some(live) = super::emit::occupancy_live(cx, fb, base_word, element)? {
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let v = emit_live(cx, fb, w, element, word)?;
+            Ok(ArmEnd::FallThrough(v.into_iter().collect()))
+        });
+        let other: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let v = match &w.native {
+                TextureStrategy::Read(r) => {
+                    vec![super::emit::zero_of_demote(cx, fb, &r.result)?]
+                }
+                TextureStrategy::Query(_) => {
+                    let z = fb.u32_const(0)?;
+                    vec![fb.module().const_value(z)?]
+                }
+                TextureStrategy::Write(_) => Vec::new(),
+                _ => return Err(cx.fail("a texture buffer's word access of another form")),
+            };
+            Ok(ArmEnd::FallThrough(v))
+        });
+        let Merged(m) = fb.if_(cx, live, then, Some(other))?;
+        return Ok(m.first().copied());
+    }
+    emit_live(cx, fb, w, element, word)
+}
+
+fn emit_live(
+    cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    w: &Words,
+    element: SValue,
+    word: SValue,
+) -> BResult<Option<SValue>> {
     let test = held_test(fb, word, cx.plan.families.texture.words.codes)?;
     let gate = gate(cx, fb)?;
     let held = fb.binary(BinOp::LogicalAnd, gate, test)?;

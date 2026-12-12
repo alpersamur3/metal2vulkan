@@ -1120,7 +1120,7 @@ fn heap_arrays_are_set_one_s_identity_arrays() {
     let got: Vec<_> = (set1.bindings.iter())
         .map(|b| (b.binding, b.ty, b.count, b.stages, b.source, b.flags))
         .collect();
-    let want: Vec<_> = (0u32..)
+    let mut want: Vec<_> = (0u32..)
         .zip(want)
         .map(|(n, (ty, count))| {
             (
@@ -1135,7 +1135,22 @@ fn heap_arrays_are_set_one_s_identity_arrays() {
             )
         })
         .collect();
+    if !p.fields().descriptors.null_descriptor {
+        want.push((
+            crate::pipeline::OCCUPANCY_BINDING,
+            T::STORAGE_BUFFER,
+            1,
+            vk::ShaderStageFlags::ALL,
+            BindingSource::IdentityArray,
+            vk::DescriptorBindingFlags::empty(),
+        ));
+    }
     assert_eq!(got, want);
+    // On a device with native `nullDescriptor`, binding 7 is omitted.
+    let lp = profile("lavapipe");
+    assert!(lp.fields().descriptors.null_descriptor);
+    let ll = link(&[&va, &fa], &render(), &lp).expect("link lavapipe");
+    assert_eq!(ll.layout.sets[1].bindings.len(), 7);
     // Both stages' symbols of the shared class name one binding.
     assert_eq!(
         l.table.bindings[&res(v, ResourceKind::Heap(sampled), 0)],
@@ -1244,6 +1259,27 @@ fn a_second_plane_class_is_set_two_s_array() {
         "{:?}",
         refused.err()
     );
+}
+
+#[test]
+fn second_plane_budgets_include_the_occupancy_buffer_without_native_nulls() {
+    use crate::device::requirements::VkFeature;
+    let fits = |stage, pool, native| {
+        let mut d = crate::pipeline::testing::description("amd-780m-radv").expect("profile");
+        if !native {
+            d.features.remove(&VkFeature::NullDescriptor);
+        }
+        d.limits.max_per_stage_update_after_bind_resources = stage + d.limits.max_color_attachments;
+        d.limits.max_update_after_bind_descriptors_in_all_pools = pool;
+        crate::device::Device::from_queries(d)
+            .expect("device")
+            .profile()
+            .second_planes()
+    };
+    assert!(fits(458_752, 482_752, true));
+    assert!(!fits(458_752, 482_753, false));
+    assert!(!fits(458_753, 482_752, false));
+    assert!(fits(458_753, 482_753, false));
 }
 
 // ---- Stage-interface locations ----

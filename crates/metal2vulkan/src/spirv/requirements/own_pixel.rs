@@ -55,7 +55,8 @@
 //! slot. The ID's parts must go nowhere else: the member's pointer only to its load, the ID only to
 //! an extract of its low word or of its word (the high word, which reads no texel) or, as loaded,
 //! to that fold, and the low word only to an access chain's first index into such an array or to an
-//! equality test (the slot's nil test), which reads no texel. Any other use (a store, a copy,
+//! equality test (the slot's nil test), which reads no texel. The bounds comparison and a
+//! select used solely for occupancy indexing and bit tests also read no texture. Any other use (a store, a copy,
 //! arithmetic, a phi, another select, a call) leaves the slot out, as does a slot whose ID the
 //! stage reads from its parameter block in place of its push block (`PushLoc::ArgumentTable`), or
 //! whose levels a run of the array holds (`PushField::TextureLevelBase`, a storage slot read at its
@@ -122,7 +123,8 @@ enum Lane {
 /// placement's fields (`PushPlacement::fields`), which say where each slot's resource ID is read
 /// from under the identity domains.
 ///
-/// It reads each instruction at most three times, whatever the order of the blocks. One pass lists
+/// Without a descriptor occupancy buffer it reads each instruction at most three times.
+/// With that buffer two further passes check which uses feed only its guard. One pass lists
 /// the instructions that carry an image on (a load, `OpSampledImage`, `OpImage` or copy whose
 /// result is an image, a sampled image or a pointer to one), and a worklist over that list from
 /// the slots' variables, and under the identity domains from the slots' elements, finds every
@@ -148,6 +150,7 @@ pub fn own_pixel_textures(
     // Under the identity domains: the set-1 image arrays, and the push block.
     let mut arrays = BTreeSet::new();
     let mut push_block = None;
+    let mut occupancy = None;
     for g in m.globals() {
         match &g.kind {
             GlobalKind::BuiltIn {
@@ -157,6 +160,11 @@ pub fn own_pixel_textures(
                 frag_coord.insert(g.value);
             }
             GlobalKind::PushBlock => push_block = Some(g.value),
+            GlobalKind::Resource(slot)
+                if slot.kind == ResourceKind::Heap(HandleClass::Occupancy) =>
+            {
+                occupancy = Some(g.value);
+            }
             GlobalKind::Resource(slot)
                 if matches!(
                     slot.kind,
@@ -200,6 +208,10 @@ pub fn own_pixel_textures(
     if !pushed.is_empty() {
         places = Some(placed_results(m, meter)?);
     }
+    let other_uses = match occupancy.filter(|_| !pushed.is_empty()) {
+        Some(buffer) => occupancy_other_uses(m, buffer, meter)?,
+        None => Vec::new(),
+    };
     let ids = Ids {
         m,
         push_block,
@@ -292,7 +304,24 @@ pub fn own_pixel_textures(
             for v in id_uses.drain(..) {
                 let places = places.as_deref().unwrap_or(&[]);
                 if let Some((part, slot)) = ids.part(places, v)? {
-                    if !ids.goes_on(places, part, v, &n.inst)? {
+                    let guard = matches!(part, IdPart::Element)
+                        && !other_uses.is_empty()
+                        && match &n.inst {
+                            Inst::Binary {
+                                op: BinOp::ULessThan,
+                                a,
+                                b,
+                                ..
+                            } if *a == v => {
+                                matches!(m.value(*b)?.origin, ValueOrigin::Const(c)
+                                    if m.consts().scalar_bits(c).is_some_and(|bits| matches!(bits.0, 65_536 | 131_072)))
+                            }
+                            Inst::Select { .. } => {
+                                n.result.is_some_and(|r| other_uses[r.index()] == 0)
+                            }
+                            _ => false,
+                        };
+                    if !guard && !ids.goes_on(places, part, v, &n.inst)? {
                         out.insert(slot);
                     }
                 }
@@ -328,8 +357,58 @@ pub fn own_pixel_textures(
     if places.is_some() {
         meter.release(4 * m.values().len());
     }
+    meter.release(std::mem::size_of_val(other_uses.as_slice()));
     meter.release(table);
     Ok(slots.difference(&out).copied().collect())
+}
+
+/// Count the uses of each value outside the read-only descriptor guard. A selected array
+/// element may feed the occupancy address and the bit test, but if it also escapes to another
+/// image access the slot must still be excluded. A use not yet seen in reverse order is
+/// conservatively left outstanding.
+fn occupancy_other_uses(
+    m: &TypedModule,
+    buffer: Value,
+    meter: &mut Meter,
+) -> Result<Vec<usize>, Error> {
+    meter.charge(std::mem::size_of::<usize>() * m.values().len())?;
+    let mut uses = vec![0usize; m.values().len()];
+    for b in m.blocks() {
+        for phi in &b.phis {
+            for &(v, _) in &phi.incoming {
+                uses[v.index()] += 1;
+            }
+        }
+        b.term.for_each_value(|v| uses[v.index()] += 1);
+        for n in &b.insts {
+            n.inst.for_each_value(|v| uses[v.index()] += 1);
+        }
+    }
+    for b in m.blocks().iter().rev() {
+        for n in b.insts.iter().rev() {
+            match &n.inst {
+                Inst::AccessChain { base, indices, .. } if *base == buffer => {
+                    for v in indices {
+                        uses[v.index()] -= 1;
+                    }
+                }
+                Inst::Binary {
+                    op: BinOp::IEqual | BinOp::INotEqual,
+                    ..
+                } => {
+                    n.inst.for_each_value(|v| uses[v.index()] -= 1);
+                }
+                Inst::Binary {
+                    op: BinOp::IAdd | BinOp::ShiftRightLogical | BinOp::BitwiseAnd,
+                    ..
+                } if n.result.is_some_and(|r| uses[r.index()] == 0) => {
+                    n.inst.for_each_value(|v| uses[v.index()] -= 1);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(uses)
 }
 
 /// Where each instruction's result lies in its block's instructions, by value (`u32::MAX` for a
