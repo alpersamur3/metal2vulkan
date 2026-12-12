@@ -392,10 +392,14 @@ pub(crate) enum Metric {
     IndirectExecutions,
     /// [`Metrics::indirect_execution_commands`].
     IndirectExecutionCommands,
+    /// [`Metrics::render_pass_splits`] (rt patch 0008).
+    RenderPassSplits,
+    /// [`Metrics::render_pass_barrier_splits`] (rt patch 0008).
+    RenderPassBarrierSplits,
 }
 
 /// The number of [`Metric`]s.
-const METRICS: usize = Metric::IndirectExecutionCommands as usize + 1;
+const METRICS: usize = Metric::RenderPassBarrierSplits as usize + 1;
 
 /// Every [`Metric`], in its order: each at its own index.
 const METRIC_ORDER: [Metric; METRICS] = [
@@ -489,6 +493,8 @@ const METRIC_ORDER: [Metric; METRICS] = [
     Metric::MeshObjectGridsInPieces,
     Metric::IndirectExecutions,
     Metric::IndirectExecutionCommands,
+    Metric::RenderPassSplits,
+    Metric::RenderPassBarrierSplits,
 ];
 
 // Each metric of the order is at its own index.
@@ -1046,6 +1052,8 @@ struct Atomics {
     mesh_object_grids_in_pieces: AtomicU64,
     indirect_executions: AtomicU64,
     indirect_execution_commands: AtomicU64,
+    render_pass_splits: AtomicU64,
+    render_pass_barrier_splits: AtomicU64,
     /// Each [`Part`]'s calls, at its index: their count, bytes, total and longest nanoseconds,
     /// and those over each of [`OVER_NANOS`].
     parts: [[AtomicU64; 7]; PARTS],
@@ -1288,6 +1296,8 @@ impl Counters {
             Metric::MeshObjectGridsInPieces => &a.mesh_object_grids_in_pieces,
             Metric::IndirectExecutions => &a.indirect_executions,
             Metric::IndirectExecutionCommands => &a.indirect_execution_commands,
+            Metric::RenderPassSplits => &a.render_pass_splits,
+            Metric::RenderPassBarrierSplits => &a.render_pass_barrier_splits,
         }
     }
 
@@ -2544,6 +2554,8 @@ impl Counters {
             mesh_object_grids_in_pieces: a.mesh_object_grids_in_pieces.load(Relaxed),
             indirect_executions: a.indirect_executions.load(Relaxed),
             indirect_execution_commands: a.indirect_execution_commands.load(Relaxed),
+            render_pass_splits: a.render_pass_splits.load(Relaxed),
+            render_pass_barrier_splits: a.render_pass_barrier_splits.load(Relaxed),
             takes: part(Part::Take),
             take_lock_waits: part(Part::TakeLock),
             take_makes: part(Part::TakeMake),
@@ -4068,6 +4080,14 @@ pub struct Metrics {
     /// runs. A frame that executes the same ranges of the same buffers counts the same. Metal
     /// counts none.
     pub indirect_execution_commands: u64,
+    /// OneiOS (rt patch 0008): the render passes a render encoder ended and began again inside one
+    /// encoder (`RenderCommandEncoder::interrupt`: a memory barrier, a visibility result owed, a
+    /// feedback move, a shadow copy, an indirect count): on a tiler each split stores and loads the
+    /// attachments' tiles once more.
+    pub render_pass_splits: u64,
+    /// OneiOS (rt patch 0008): those of [`render_pass_splits`](Self::render_pass_splits) at the
+    /// program's memory barrier or a draw's order (`RenderCommandEncoder::ordered`).
+    pub render_pass_barrier_splits: u64,
     /// Takes from the pool on the consumer's threads, each whole: a block of
     /// [`Device::take_block`](crate::Device::take_block) and a texture block, carved from a free
     /// range or from an allocation the take made ([`take_makes`](Self::take_makes)); their bytes

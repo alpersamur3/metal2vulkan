@@ -2886,6 +2886,9 @@ impl RenderCommandEncoder {
     /// encoder's draws so far are ordered before its later ones.
     fn ordered(&mut self) -> Result<(), Error> {
         (self.drew, self.owed, self.in_place_owed) = (false, false, false);
+        if let Some(building) = self.building.as_mut() {
+            building.count(Metric::RenderPassBarrierSplits);
+        }
         self.interrupt(|building, _| {
             let command = building.ordered_command()?;
             building.barrier(command, Reach::Commands, Metric::OtherBarriers);
@@ -5491,6 +5494,7 @@ impl RenderCommandEncoder {
         // into while the encoder holds it.
         unsafe { self.pass.end(&core.device, self.command) };
         building.count(Metric::RenderingInterrupts);
+        building.count(Metric::RenderPassSplits);
         let recorded = record(building, core);
         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
         // texture until it retires; each attachment stays in the layout the pass renders it in,
