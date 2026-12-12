@@ -301,13 +301,13 @@ pub(crate) fn shader_extension(name: &CStr) -> Option<VkExtension> {
 /// uniform texel buffer counts as a sampled image and a storage one as a storage image against the
 /// update-after-bind limits, whose least, per stage and per set, is 500,000 on a device that
 /// supports `descriptorIndexing`.
-pub(crate) const TEXTURES: u32 = 65_536;
+pub(crate) const TEXTURES: u32 = 16_384;
 
 /// The elements past [`TEXTURES`] in the storage-texture array: runs of single-level storage views,
 /// each run a texture's levels, which a function written or read at a level other than the
 /// constant 0 indexes (`crate::arrays`), at indices no grant and no resource ID reaches. They count
 /// against the storage-image limits beside the arrays a resource ID reaches.
-pub(crate) const LEVEL_ELEMENTS: u32 = 65_536;
+pub(crate) const LEVEL_ELEMENTS: u32 = 4_096;
 
 /// The elements of one run of [`LEVEL_ELEMENTS`]: a texture's levels, at most 16 of a texture of
 /// 32,768 texels a side, past any texture Metal makes (16,384, 15 levels); so 4,096 runs.
@@ -316,12 +316,12 @@ pub(crate) const LEVEL_RUN: u32 = 16;
 /// The indices of each sampler array a resource ID reaches: 0, nil, and the consumer's grants, 1
 /// to 3,999. 4000 is Vulkan's minimum `maxSamplerAllocationCount`, so every device can hold a
 /// sampler at every index.
-pub(crate) const SAMPLERS: u32 = 4000;
+pub(crate) const SAMPLERS: u32 = 2_560;
 
 /// The elements past [`SAMPLERS`] in each sampler array: the variants of sampler states bound with
 /// LOD clamps of their own (`crate::sampler`), at most this many live at once, at indices no grant
 /// and no resource ID reaches.
-pub(crate) const SAMPLER_VARIANTS: u32 = 4000;
+pub(crate) const SAMPLER_VARIANTS: u32 = 1_024;
 
 /// The elements of each sampler array: the indices resource IDs reach, then the variants'.
 pub(crate) const SAMPLER_ELEMENTS: u32 = SAMPLERS + SAMPLER_VARIANTS;

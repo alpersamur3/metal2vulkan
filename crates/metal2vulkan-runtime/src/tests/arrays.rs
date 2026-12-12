@@ -43,8 +43,8 @@ fn limit<T: std::fmt::Debug>(result: Result<T, Error>) -> Limit {
 #[test]
 fn a_grant_takes_a_range_inside_its_class() {
     for (class, first, end) in [
-        (IndexClass::Texture, 1, 65_536),
-        (IndexClass::Sampler, 1, 4000),
+        (IndexClass::Texture, 1, 16_384),
+        (IndexClass::Sampler, 1, 2_560),
     ] {
         assert_eq!(class.range(), first..end, "{class:?}");
         let mut grants = Grants::new();
@@ -121,7 +121,7 @@ fn of_the_device_accepts_occupancy_binding_only_when_emulating_null_descriptor()
     assert!(is_set1_binding(
         0,
         vk::DescriptorType::SAMPLED_IMAGE,
-        65_536,
+        16_384,
         false
     ));
     assert!(is_set1_binding(

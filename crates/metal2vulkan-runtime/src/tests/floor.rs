@@ -127,7 +127,7 @@ pub(super) fn at_the_floor() -> Queried {
     Queried {
         version: vk::make_api_version(0, 1, 3, 0),
         limits: vk::PhysicalDeviceLimits::default()
-            .max_sampler_allocation_count(4000)
+            .max_sampler_allocation_count(2_560)
             .max_color_attachments(8)
             .max_fragment_output_attachments(8)
             .max_push_constants_size(128)
@@ -136,14 +136,14 @@ pub(super) fn at_the_floor() -> Queried {
             .timestamp_compute_and_graphics(true)
             .standard_sample_locations(true),
         vulkan12: vk::PhysicalDeviceVulkan12Properties::default()
-            .max_per_stage_descriptor_update_after_bind_sampled_images(3 * 65_536)
-            .max_descriptor_set_update_after_bind_sampled_images(3 * 65_536)
-            .max_per_stage_descriptor_update_after_bind_storage_images(3 * 65_536)
-            .max_descriptor_set_update_after_bind_storage_images(3 * 65_536)
-            .max_per_stage_descriptor_update_after_bind_samplers(3 * 8000)
-            .max_descriptor_set_update_after_bind_samplers(3 * 8000)
-            .max_per_stage_update_after_bind_resources(6 * 65_536 + 9)
-            .max_update_after_bind_descriptors_in_all_pools(6 * 65_536 + 3 * 8000 + 1),
+            .max_per_stage_descriptor_update_after_bind_sampled_images(3 * 16_384)
+            .max_descriptor_set_update_after_bind_sampled_images(3 * 16_384)
+            .max_per_stage_descriptor_update_after_bind_storage_images(2 * 16_384 + 4_096)
+            .max_descriptor_set_update_after_bind_storage_images(2 * 16_384 + 4_096)
+            .max_per_stage_descriptor_update_after_bind_samplers(3 * (2_560 + 1_024))
+            .max_descriptor_set_update_after_bind_samplers(3 * (2_560 + 1_024))
+            .max_per_stage_update_after_bind_resources(3 * 16_384 + 2 * 16_384 + 4_096 + 9)
+            .max_update_after_bind_descriptors_in_all_pools(3 * 16_384 + 2 * 16_384 + 4_096 + 3 * (2_560 + 1_024) + 1),
         features,
         extensions: DEVICE_EXTENSIONS
             .iter()
@@ -849,62 +849,62 @@ fn each_low_limit_is_named() {
         (
             |d| {
                 d.vulkan12
-                    .max_per_stage_descriptor_update_after_bind_sampled_images = 3 * 65_536 - 1
+                    .max_per_stage_descriptor_update_after_bind_sampled_images = 3 * 16_384 - 1
             },
             "maxPerStageDescriptorUpdateAfterBindSampledImages",
-            3 * 65_536,
+            3 * 16_384,
         ),
         (
             |d| {
                 d.vulkan12
-                    .max_descriptor_set_update_after_bind_sampled_images = 3 * 65_536 - 1
+                    .max_descriptor_set_update_after_bind_sampled_images = 3 * 16_384 - 1
             },
             "maxDescriptorSetUpdateAfterBindSampledImages",
-            3 * 65_536,
+            3 * 16_384,
         ),
         (
             |d| {
                 d.vulkan12
-                    .max_per_stage_descriptor_update_after_bind_storage_images = 3 * 65_536 - 1
+                    .max_per_stage_descriptor_update_after_bind_storage_images = 2 * 16_384 + 4_096 - 1
             },
             "maxPerStageDescriptorUpdateAfterBindStorageImages",
-            3 * 65_536,
+            2 * 16_384 + 4_096,
         ),
         (
             |d| {
                 d.vulkan12
-                    .max_descriptor_set_update_after_bind_storage_images = 3 * 65_536 - 1
+                    .max_descriptor_set_update_after_bind_storage_images = 2 * 16_384 + 4_096 - 1
             },
             "maxDescriptorSetUpdateAfterBindStorageImages",
-            3 * 65_536,
+            2 * 16_384 + 4_096,
         ),
         (
             |d| {
                 d.vulkan12
-                    .max_per_stage_descriptor_update_after_bind_samplers = 23_999
+                    .max_per_stage_descriptor_update_after_bind_samplers = 10_751
             },
             "maxPerStageDescriptorUpdateAfterBindSamplers",
-            24_000,
+            10_752,
         ),
         (
-            |d| d.vulkan12.max_descriptor_set_update_after_bind_samplers = 23_999,
+            |d| d.vulkan12.max_descriptor_set_update_after_bind_samplers = 10_751,
             "maxDescriptorSetUpdateAfterBindSamplers",
-            24_000,
+            10_752,
         ),
         (
-            |d| d.limits.max_sampler_allocation_count = 3999,
+            |d| d.limits.max_sampler_allocation_count = 2_559,
             "maxSamplerAllocationCount",
-            4000,
+            2_560,
         ),
         (
-            |d| d.vulkan12.max_per_stage_update_after_bind_resources = 6 * 65_536 + 8,
+            |d| d.vulkan12.max_per_stage_update_after_bind_resources = 3 * 16_384 + 2 * 16_384 + 4_096 + 8,
             "maxPerStageUpdateAfterBindResources",
-            6 * 65_536 + 9,
+            3 * 16_384 + 2 * 16_384 + 4_096 + 9,
         ),
         (
-            |d| d.vulkan12.max_update_after_bind_descriptors_in_all_pools = 6 * 65_536 + 24_000,
+            |d| d.vulkan12.max_update_after_bind_descriptors_in_all_pools = 3 * 16_384 + 2 * 16_384 + 4_096 + 10_752,
             "maxUpdateAfterBindDescriptorsInAllPools",
-            6 * 65_536 + 24_001,
+            3 * 16_384 + 2 * 16_384 + 4_096 + 10_753,
         ),
         (
             |d| d.limits.max_compute_work_group_invocations = 1023,

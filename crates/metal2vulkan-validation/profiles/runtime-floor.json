@@ -1192,7 +1192,7 @@
       "properties": {
         "VkPhysicalDeviceProperties": {
           "limits": {
-            "maxSamplerAllocationCount": 4000,
+            "maxSamplerAllocationCount": 2560,
             "maxComputeWorkGroupInvocations": 1024,
             "maxComputeWorkGroupSize": [
               1024,
@@ -1206,14 +1206,14 @@
           }
         },
         "VkPhysicalDeviceVulkan12Properties": {
-          "maxPerStageDescriptorUpdateAfterBindSampledImages": 196608,
-          "maxDescriptorSetUpdateAfterBindSampledImages": 196608,
-          "maxPerStageDescriptorUpdateAfterBindStorageImages": 196608,
-          "maxDescriptorSetUpdateAfterBindStorageImages": 196608,
-          "maxPerStageDescriptorUpdateAfterBindSamplers": 24000,
-          "maxDescriptorSetUpdateAfterBindSamplers": 24000,
-          "maxPerStageUpdateAfterBindResources": 393225,
-          "maxUpdateAfterBindDescriptorsInAllPools": 417217
+          "maxPerStageDescriptorUpdateAfterBindSampledImages": 49152,
+          "maxDescriptorSetUpdateAfterBindSampledImages": 49152,
+          "maxPerStageDescriptorUpdateAfterBindStorageImages": 36864,
+          "maxDescriptorSetUpdateAfterBindStorageImages": 36864,
+          "maxPerStageDescriptorUpdateAfterBindSamplers": 10752,
+          "maxDescriptorSetUpdateAfterBindSamplers": 10752,
+          "maxPerStageUpdateAfterBindResources": 86025,
+          "maxUpdateAfterBindDescriptorsInAllPools": 96769
         }
       }
     },

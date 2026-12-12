@@ -7487,15 +7487,15 @@ indirect command reaches fewer vertex slots (Known gaps of indirect command buff
 
 | Limit | Minimum | Used for |
 |---|---|---|
-| `maxPerStageDescriptorUpdateAfterBindSampledImages` | `196608` | the sampled-texture array with its second elements, and the read texture-buffer array |
-| `maxDescriptorSetUpdateAfterBindSampledImages` | `196608` | the sampled-texture array with its second elements, and the read texture-buffer array |
-| `maxPerStageDescriptorUpdateAfterBindStorageImages` | `196608` | the storage-texture array with its level elements, and the written texture-buffer array |
-| `maxDescriptorSetUpdateAfterBindStorageImages` | `196608` | the storage-texture array with its level elements, and the written texture-buffer array |
-| `maxPerStageDescriptorUpdateAfterBindSamplers` | `24000` | the three sampler arrays; the lab's least is 500,000 |
-| `maxDescriptorSetUpdateAfterBindSamplers` | `24000` | the three sampler arrays; the lab's least is 500,000 |
-| `maxSamplerAllocationCount` | `4000` | Vulkan's minimum: live samplers |
-| `maxPerStageUpdateAfterBindResources` | `393217` | four texture and texture-buffer arrays plus the occupancy buffer (393216 with native null descriptors). Add `maxColorAttachments` for the fragment stage |
-| `maxUpdateAfterBindDescriptorsInAllPools` | `417217` | seven arrays plus the occupancy buffer (417216 with native null descriptors) |
+| `maxPerStageDescriptorUpdateAfterBindSampledImages` | `49152` | the sampled-texture array with its second elements, and the read texture-buffer array |
+| `maxDescriptorSetUpdateAfterBindSampledImages` | `49152` | the sampled-texture array with its second elements, and the read texture-buffer array |
+| `maxPerStageDescriptorUpdateAfterBindStorageImages` | `36864` | the storage-texture array with its level elements, and the written texture-buffer array |
+| `maxDescriptorSetUpdateAfterBindStorageImages` | `36864` | the storage-texture array with its level elements, and the written texture-buffer array |
+| `maxPerStageDescriptorUpdateAfterBindSamplers` | `10752` | the three sampler arrays; the lab's least is 500,000 |
+| `maxDescriptorSetUpdateAfterBindSamplers` | `10752` | the three sampler arrays; the lab's least is 500,000 |
+| `maxSamplerAllocationCount` | `2560` | Vulkan's minimum: live samplers |
+| `maxPerStageUpdateAfterBindResources` | `86017` | four texture and texture-buffer arrays plus the occupancy buffer (86016 with native null descriptors). Add `maxColorAttachments` for the fragment stage |
+| `maxUpdateAfterBindDescriptorsInAllPools` | `96769` | seven arrays plus the occupancy buffer (96768 with native null descriptors) |
 | `maxComputeWorkGroupInvocations` | `1024` | Metal's most threads per threadgroup |
 | `maxComputeWorkGroupSize[0]` | `1024` | a threadgroup's width |
 | `maxComputeWorkGroupSize[1]` | `1024` | a threadgroup's height |

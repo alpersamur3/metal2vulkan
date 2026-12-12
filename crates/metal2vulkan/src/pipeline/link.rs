@@ -910,7 +910,7 @@ fn layout(
 /// texel-buffer array (binding 6): one element per index a texture's resource ID may hold, the
 /// same index in each (`docs/RESOURCE-ID.md`). A power of two, so an argument buffer's texture
 /// index masked below it (`lower::access::handle`) is an element of each.
-pub(crate) const IDENTITY_TEXTURES: u32 = 65_536;
+pub(crate) const IDENTITY_TEXTURES: u32 = 16_384;
 const _: () = assert!(IDENTITY_TEXTURES.is_power_of_two());
 
 /// The sampled images of a layout with the second-plane array, sets 1 and 2
@@ -1001,7 +1001,7 @@ fn input_attachment_set(
 /// Each sampler array of the identity domains' set 1: bindings 2, 3 and 4, one element per index a
 /// sampler's resource ID may hold (`docs/RESOURCE-ID.md`). An argument buffer's sampler index not
 /// below it reads element 0 (`lower::access::handle`).
-pub(crate) const IDENTITY_SAMPLERS: u32 = 4_000;
+pub(crate) const IDENTITY_SAMPLERS: u32 = 2_560;
 
 /// Set 1 under the identity domains: the same layout for every pipeline, so the consumer binds one
 /// set for every command. Binding 0 is the sampled-image array and binding 1 the storage-image
