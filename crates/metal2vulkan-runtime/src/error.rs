@@ -234,6 +234,15 @@ pub enum Refusal {
         /// The block named.
         block: BlockId,
     },
+    /// An announcement of the host's writes into a block the host does not write
+    /// ([`Block::announce_host_writes`](crate::Block::announce_host_writes)): a Private block,
+    /// an exported one, or an import the runtime does not map. Metal has no counterpart.
+    ///
+    /// Basis: ours (only memory the host maps takes the host's writes).
+    NotHostWritable {
+        /// The block named.
+        block: BlockId,
+    },
     /// A surface ([`Device::new_exported_surface`](crate::Device::new_exported_surface)) of no
     /// plane or of more than four, or whose pitch or start multiple is 0, or whose multiples and
     /// texels have no common multiple in 64 bits; an import of Direct3D 11 textures as a surface
@@ -3199,6 +3208,11 @@ impl fmt::Display for Refusal {
             Refusal::NotExported { block } => write!(
                 f,
                 "an acquire or a release of block {}, which is not exported",
+                block.get()
+            ),
+            Refusal::NotHostWritable { block } => write!(
+                f,
+                "an announcement of the host's writes into block {}, which the host does not map",
                 block.get()
             ),
             Refusal::SurfacePlanes {

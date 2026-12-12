@@ -2293,6 +2293,19 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
     makes the copy; a submission that only reads the texture copies nothing. The block is Private,
     so no host write reaches it, and the other API's writes are the consumer's to announce by the
     acquire.
+  - Over a buffer in a Shared block whose host writes the consumer announces
+    (`Block::announce_host_writes`, no Metal counterpart), the exported block's rule, with the
+    host's writes among its events: the consumer writes the block's bytes only where it then
+    says so (`Block::host_writes_done(start, end)`, ahead of every command buffer committed after
+    it), and each texture over those bytes takes them in once, at the next submission that uses
+    it. A write through an address changes the bytes of every such texture, as the consumer holds
+    the block's address from its `BlockInfo`. A host write the consumer does not announce is not
+    seen by such a texture, whose image keeps the bytes of the last event. The announcement is
+    refused for a block the host does not map (`Refusal::NotHostWritable`: Private, exported, or
+    an import the runtime does not map). A consumer that mirrors another process's memory into a
+    Shared block, and so writes it only as it syncs it, saves the copy of every texture over the
+    block at every submission where the device keeps them in images of their own (PowerVR's
+    C-Series keeps one so even at its rows' own pitch).
   - Over a Managed buffer's device copy, only at Metal's own Managed events, each texture keeping
     one flag of each kind: in, after a `did_modify_range` over its range, by the commit that
     captures the range, after its copies into the device copy; and at its making, or where device

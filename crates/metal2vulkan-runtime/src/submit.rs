@@ -1533,7 +1533,7 @@ impl Work {
         let (buffer, base) = block.memory.range(0);
         let held = Held::Block(Arc::clone(block));
         self.fill(core, held, buffer, base + offset, base + end)?;
-        if block.memory.exported() {
+        if block.copies_on_events() {
             self.exported_changed(block.memory.id, (offset, end));
         }
         Ok(())
