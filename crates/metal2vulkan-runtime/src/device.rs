@@ -2232,8 +2232,7 @@ impl Drop for Core {
         // gauge, `Gauges::threads` among them, reads zero once the core is gone.
         self.caches.join_removal();
         if let Some(region) = self.work.take_region() {
-            self.counters
-                .fall_by(Gauge::StagingBytes, crate::staging::REGION_LEN);
+            self.counters.fall_by(Gauge::StagingBytes, region.len());
             // SAFETY: every upload that copied through it retired, and no call reads it.
             unsafe { region.free(self) };
         }

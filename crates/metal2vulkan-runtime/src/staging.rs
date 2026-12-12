@@ -1,9 +1,13 @@
 //! Staging: the bytes a copy between a texture and the CPU passes through.
 //!
-//! The device has one staging region of [`REGION_LEN`] bytes, an allocation of the Shared type
-//! that the block-maker thread makes as its first work once the device's making starts it
-//! (`crate::memory::Internal::StagingRegion`), and kept for the device's life: no copy allocates
-//! memory. A copy before that make ends waits for it; where it failed, the first copy makes the
+//! The device has one staging region of the unit's bytes, at most [`REGION_LEN`]
+//! ([`Footprint::staging_len`](crate::memory::Footprint::staging_len)), an allocation of the
+//! Shared type that the block-maker thread makes as its first work once the device's making starts
+//! it (`crate::memory::Internal::StagingRegion`), and kept for the device's life: no copy
+//! allocates memory. Where the pool frees its reserve
+//! ([`Footprint::free_reserve_nanos`](crate::memory::Footprint::free_reserve_nanos)), the first
+//! copy makes it instead, and the block-maker thread frees it once no span of it was live for that
+//! long ([`Work::idle_region`](crate::submit::Work::idle_region)); the next copy makes another. A copy before that make ends waits for it; where it failed, the first copy makes the
 //! region ([`Work::make_staging_region`](crate::submit::Work::make_staging_region)). It is a ring:
 //! each copy takes a span, which the host writes before the copy is recorded (`replace_region`) or
 //! reads once the copy has completed (`get_bytes`), every row packed, so nothing reads a byte of a
@@ -29,7 +33,8 @@ use std::sync::Arc;
 /// stencil copy needs, and of every device's optimal copy offset alignment.
 pub(crate) const SPAN_ALIGN: u64 = 256;
 
-/// The staging region's bytes.
+/// The staging region's most bytes, and its bytes by default
+/// ([`Footprint::staging_len`](crate::memory::Footprint::staging_len)).
 pub(crate) const REGION_LEN: u64 = 16 << 20;
 
 /// The ring's arithmetic: its spans, oldest first, each with the progress value at which it is
@@ -86,6 +91,11 @@ impl Ring {
     #[cfg(test)]
     pub(crate) fn len(&self) -> u64 {
         self.len
+    }
+
+    /// Whether no span is live.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.spans.is_empty()
     }
 
     /// Frees the spans at the front that are done: given up, or carried by a submission at or
@@ -175,7 +185,8 @@ impl Ring {
 }
 
 /// A ring of host-visible bytes: its buffer, the allocation of its own that the buffer spans, its
-/// mapping, and its ring: the device's staging region, of [`REGION_LEN`] bytes.
+/// mapping, and its ring: the device's staging region, of
+/// [`Footprint::staging_len`](crate::memory::Footprint::staging_len) bytes.
 pub(crate) struct Region {
     pub(crate) buffer: vk::Buffer,
     pub(crate) memory: vk::DeviceMemory,
@@ -210,6 +221,11 @@ impl Region {
             len,
             ring: Ring::new(len),
         })
+    }
+
+    /// Its bytes.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
     }
 
     /// The host address of the byte at `offset`, at most the region's length.

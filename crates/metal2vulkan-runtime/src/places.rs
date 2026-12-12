@@ -8,7 +8,9 @@
 //! longer one takes a block of its own length from the pool, which holds no other place, not even
 //! in the bytes past it, so its memory goes back with it. A place is free again once its resource
 //! is freed, after every command buffer and upload that used it retired. One empty block of the
-//! block length is kept for the next place; another block that empties goes back to the pool,
+//! block length is kept for the next place, unless the pool keeps no reserve
+//! ([`Footprint::keeps_reserve`](crate::memory::Footprint::keeps_reserve)): then every block that
+//! empties goes back. Another block that empties goes back to the pool,
 //! whose free ranges its bytes join.
 //! A place's bytes are what its last resource left; a new texture's move home zeroes its image
 //! ([`crate::texture::Zero`]), unless the place answers that its bytes read zero: a place in a
@@ -25,8 +27,20 @@ use crate::error::Error;
 use crate::memory::{BlockId, Memory, MemoryClass, SPARSE};
 use std::sync::Mutex;
 
-/// The length of the blocks a set takes for places no longer than it.
-const BLOCK_LEN: u64 = MemoryClass::Private.block_len();
+/// The length of the blocks a set takes for places no longer than it: the unit
+/// ([`MemoryClass::block_len`]).
+fn block_len() -> u64 {
+    MemoryClass::Private.block_len()
+}
+
+/// Whether a block of a set that emptied goes back to the pool: one longer than the block length
+/// (not `standard`) always; one of the block length where another of the set's blocks of that
+/// length is empty too (`empty_standard`, this one among them), or where the pool keeps no reserve
+/// (`keep_one` false, [`Footprint::keeps_reserve`](crate::memory::Footprint::keeps_reserve)), so
+/// the pool's idle rule frees it once it stays idle.
+pub(crate) fn returns(standard: bool, empty_standard: usize, keep_one: bool) -> bool {
+    !standard || !keep_one || empty_standard > 1
+}
 
 /// One set of blocks.
 pub(crate) struct Places {
@@ -85,7 +99,7 @@ impl PlaceBlock {
 /// of `len` bytes taken or freed (`taken`), where it lies in a block of the block length, which
 /// fills a unit of the pool: a place no longer than that length.
 fn count_unit(core: &Core, len: u64, taken: bool) {
-    match (len <= BLOCK_LEN, taken) {
+    match (len <= block_len(), taken) {
         (true, true) => core.counters.rise_by(Gauge::PrivateUnitUsedBytes, len),
         (true, false) => core.counters.fall_by(Gauge::PrivateUnitUsedBytes, len),
         (false, _) => {}
@@ -129,8 +143,8 @@ impl Places {
     ) -> Result<(Place, Memory), Error> {
         // A place no longer than the block length goes in a block of that length; a longer one
         // only in an empty block, the one taken for it, whose bytes past it then stay free.
-        let serves = |block: &PlaceBlock| match len <= BLOCK_LEN {
-            true => block.memory.len == BLOCK_LEN,
+        let serves = |block: &PlaceBlock| match len <= block_len() {
+            true => block.memory.len == block_len(),
             false => block.live == 0,
         };
         let mut blocks = lock(&self.blocks);
@@ -149,7 +163,7 @@ impl Places {
             }
             drop(blocks);
             let memory =
-                core.take_memory(MemoryClass::Private, len.max(BLOCK_LEN), Site::TextureBlock)?;
+                core.take_memory(MemoryClass::Private, len.max(block_len()), Site::TextureBlock)?;
             // A block that spilled out of device-local memory holds no place: textures then take
             // memory of their own, and a Managed buffer's device copy a Private block of its own.
             if memory.spilled() {
@@ -169,7 +183,9 @@ impl Places {
     }
 
     /// Frees `place`. Where its block empties and is longer than the block length, or another
-    /// block of the set of that length is empty, the block goes back to the pool.
+    /// block of the set of that length is empty, or the pool keeps no reserve
+    /// ([`Footprint::keeps_reserve`](crate::memory::Footprint::keeps_reserve)), the block goes
+    /// back to the pool ([`returns`]).
     pub(crate) fn release(&self, core: &Core, place: Place) {
         let mut blocks = lock(&self.blocks);
         let Some(index) = (blocks.iter()).position(|block| block.memory.id == place.block) else {
@@ -180,9 +196,15 @@ impl Places {
         let block = &mut blocks[index];
         block.free.give(place.offset, place.len);
         block.count(core, place.len, false);
-        let standard = |block: &PlaceBlock| block.memory.len == BLOCK_LEN;
+        let unit = block_len();
+        let standard = |block: &PlaceBlock| block.memory.len == unit;
         let empty = |block: &PlaceBlock| block.live == 0 && standard(block);
-        let surplus = !standard(block) || blocks.iter().filter(|block| empty(block)).count() > 1;
+        let keep_one = core.pool.footprint().keeps_reserve();
+        let surplus = returns(
+            standard(&blocks[index]),
+            blocks.iter().filter(|block| empty(block)).count(),
+            keep_one,
+        );
         if blocks[index].live == 0 && surplus {
             let emptied = blocks.remove(index);
             drop(blocks);

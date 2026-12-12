@@ -60,6 +60,7 @@ mod filter_nest;
 mod first_use_sites;
 mod float_depth;
 mod floor;
+mod footprint;
 mod function_tables;
 mod gpu_span;
 mod half_simd_reductions;

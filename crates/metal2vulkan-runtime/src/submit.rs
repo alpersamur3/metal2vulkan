@@ -80,11 +80,11 @@ use crate::event::EventInner;
 use crate::fault;
 use crate::fill;
 use crate::handed::{self, Hand, Handed, Owed};
-use crate::memory::{Block, BlockId, Internal};
+use crate::memory::{Block, BlockId, Footprint, Internal};
 use crate::over::{self, ExportedOvers, Leans};
 use crate::queue::QueueInner;
 use crate::record::{self, Reach, Recorder};
-use crate::staging::{At, Oldest, Region, Stage, Staging, REGION_LEN};
+use crate::staging::{At, Oldest, Region, Stage, Staging};
 use crate::texture::{Homing, Image, OverCopy, Restoring, TextureInner, TextureObject, Zeroing};
 use crate::times;
 use ash::vk;
@@ -272,6 +272,12 @@ pub(crate) struct WorkState {
     awaited: bool,
     /// The staging region, from the first copy on.
     region: Option<Region>,
+    /// A copy took a span of the region since the block-maker thread last weighed it
+    /// ([`Work::idle_region`]).
+    region_touched: bool,
+    /// When the block-maker thread last found the region in use, or it was made
+    /// ([`host_time`](crate::host_time)).
+    region_since: u64,
     /// The Managed buffers' ranges named since the last commit.
     changes: Changes,
     /// Something changed that may let a held segment or group go.
@@ -827,6 +833,8 @@ impl Work {
                 flush: 0,
                 awaited: false,
                 region: None,
+                region_touched: false,
+                region_since: 0,
                 changes: Changes::default(),
                 dirty: false,
                 stop: false,
@@ -1235,7 +1243,7 @@ impl Work {
                 }
                 self.release_spans(&state);
                 let spans: u64 = state.unsent().map(|upload| upload.span_bytes).sum();
-                half = spans >= REGION_LEN / 2;
+                half = spans >= Footprint::get().staging_len() / 2;
             }
             Some(Stage::Own(staging)) => upload.held.push(Held::Staging(Arc::clone(staging))),
             None => {}
@@ -1265,7 +1273,7 @@ impl Work {
     /// [`Error::Vulkan`] with `VK_ERROR_DEVICE_LOST` where the device is lost while the call
     /// waits.
     pub(crate) fn stage(&self, core: &Arc<Core>, len: u64, read: bool) -> Result<Stage, Error> {
-        if len > REGION_LEN {
+        if len > Footprint::get().staging_len() {
             if self.lock().closed {
                 return Err(Error::Quiesced);
             }
@@ -1294,7 +1302,7 @@ impl Work {
             };
             region.ring.reclaim(completed.max(core.done.completed()));
             if let Some((number, offset)) = region.ring.take(len, read) {
-                return Ok(Stage::Region {
+                let stage = Stage::Region {
                     number,
                     len,
                     buffer: region.buffer,
@@ -1302,7 +1310,9 @@ impl Work {
                     host: region.host(offset),
                     memory: region.memory,
                     size: region.size,
-                });
+                };
+                state.region_touched = true;
+                return Ok(stage);
             }
             let Some(oldest) = region.ring.oldest() else {
                 unreachable!("a ring with no live span takes any span of at most its length");
@@ -1375,11 +1385,20 @@ impl Work {
         if self.lock().region.is_some() {
             return Ok(());
         }
-        let made = Region::new(core, REGION_LEN, Site::StagingRegion)?;
+        let len = Footprint::get().staging_len();
+        let made = Region::new(core, len, Site::StagingRegion)?;
         let mut state = self.lock();
         if state.region.is_none() && !state.closed {
             state.region = Some(made);
-            core.counters.rise_by(Gauge::StagingBytes, REGION_LEN);
+            state.region_touched = true;
+            state.region_since = crate::host_time();
+            core.counters.rise_by(Gauge::StagingBytes, len);
+            drop(state);
+            // The block-maker thread weighs the region from now, where it frees it idle
+            // ([`idle_region`](Self::idle_region)).
+            if !core.pool.footprint().keeps_reserve() {
+                core.pool.nudge();
+            }
         } else {
             drop(state);
             // SAFETY: another call made the region first, or the device closed; nothing used this
@@ -1387,6 +1406,33 @@ impl Work {
             unsafe { made.free(core) };
         }
         Ok(())
+    }
+
+    /// The staging region, where the pool frees what is idle past `age` nanoseconds
+    /// ([`Footprint::free_reserve_nanos`], more than 0): taken out for the block-maker thread to
+    /// free (`Ok`), its gauge fallen, once no span of it was live and no copy took one for `age`,
+    /// as that thread weighed it at `now` ([`host_time`](crate::host_time)) and before; else when
+    /// to weigh it again (`Err`); `None` with no region. A span is live until the submission that
+    /// carries its copy completed and no host reads it, so a region with none is in no pending
+    /// work, and no upload not yet submitted holds a span of it. The next copy makes another.
+    pub(crate) fn idle_region(&self, core: &Core, now: u64, age: u64) -> Option<Result<Region, u64>> {
+        let mut state = self.lock();
+        let completed = core.done.completed();
+        let region = state.region.as_mut()?;
+        region.ring.reclaim(completed);
+        let live = !region.ring.is_empty();
+        if state.region_touched || live {
+            state.region_touched = false;
+            state.region_since = now;
+            return Some(Err(now.saturating_add(age)));
+        }
+        let due = state.region_since.saturating_add(age);
+        if now < due {
+            return Some(Err(due));
+        }
+        let region = state.region.take()?;
+        core.counters.fall_by(Gauge::StagingBytes, region.len());
+        Some(Ok(region))
     }
 
     /// At teardown: the staging region, for the core to free.

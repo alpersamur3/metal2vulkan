@@ -24,7 +24,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The length of each allocation the block-maker thread makes, and of an allocation a take makes
-/// where no free range fits it, unless the take is longer: 16 MiB of either class, the unit.
+/// where no free range fits it, unless the take is longer: 16 MiB of either class, the unit, by
+/// default ([`Footprint`] sets it per process).
 ///
 /// A driver may hold the device's other calls (pipeline creation, submissions, other allocations)
 /// for the whole of an allocation's `vkAllocateMemory` and `vkFreeMemory`, and the hold grows with
@@ -39,7 +40,93 @@ use std::time::{Duration, Instant};
 /// 4.1 ms at the median and up to 19 ms, and 256 MiB for 93 ms at the median and up to 242 ms. So
 /// allocations are short, and a take longer than one pays its own length
 /// once: the allocation it makes, a long allocation, serves later takes of that length.
-const ALLOCATION_LEN: u64 = 16 << 20;
+const DEFAULT_ALLOCATION_LEN: u64 = 16 << 20;
+
+/// The fewest and the most MiB `METAL2VULKAN_BLOCK_MIB` sets the unit to.
+const BLOCK_MIB: std::ops::RangeInclusive<u64> = 1..=64;
+
+/// The pool's footprint in this process: the unit's length and how long the pool keeps a class's
+/// reserve, set once by the consumer ([`Footprint::set`]; the Metal bridge takes it from these
+/// variables of its process) and kept ([`Footprint::get`]).
+///
+/// - `METAL2VULKAN_BLOCK_MIB` (whole MiB, `1..=64`, clamped; 16 where unset or not a number): the
+///   unit, [`MemoryClass::block_len`], the length of the pool's allocations, of the texture
+///   blocks ([`crate::places`]), and the staging region's, at most 16 MiB
+///   ([`Footprint::staging_len`]). A small client (an agent that draws a few icons) holds a unit
+///   of each class and a staging region at the least, so the unit sets its floor.
+/// - `METAL2VULKAN_FREE_RESERVE_MS` (milliseconds; 0 where unset or not a number): 0 keeps the
+///   reserve as before, made at the device's making ([`stock`]) and again by the block-maker
+///   thread whenever a class holds no wholly free unit, and never freed. More than 0 makes nothing
+///   ahead of need: no first allocations, no reserve, no staging region before the first copy
+///   between a texture and the CPU; the idle rule frees a class's last idle unit too once it has
+///   been idle that long (the others still at [`IDLE_AGE_NANOS`]), a set of texture blocks keeps
+///   no empty block ([`crate::places`]), and the staging region goes once no span of it was live
+///   for that long. A process that stopped drawing then holds no pool memory at all. The trade:
+///   its next take makes its allocation on the caller's thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Footprint {
+    /// The unit, in bytes: a whole number of MiB.
+    pub block_len: u64,
+    /// How long a class's last idle unit, a set's empty texture block and the staging region are
+    /// kept idle, in nanoseconds of [`host_time`](crate::host_time); 0 keeps them for the
+    /// device's life.
+    pub free_reserve_nanos: u64,
+}
+
+/// This process's footprint ([`Footprint::set`], [`Footprint::get`]).
+static FOOTPRINT: std::sync::OnceLock<Footprint> = std::sync::OnceLock::new();
+
+impl Footprint {
+    /// The footprint with neither variable set: 16 MiB units, the reserve kept.
+    pub const DEFAULT: Footprint = Footprint {
+        block_len: DEFAULT_ALLOCATION_LEN,
+        free_reserve_nanos: 0,
+    };
+
+    /// The footprint the two variables' values give (`METAL2VULKAN_BLOCK_MIB`,
+    /// `METAL2VULKAN_FREE_RESERVE_MS`), `None` for one unset. A value that is not a whole number
+    /// counts as unset; the unit is clamped to `1..=64` MiB.
+    pub fn parse(block_mib: Option<&str>, free_reserve_ms: Option<&str>) -> Footprint {
+        let number = |value: Option<&str>| value.and_then(|value| value.trim().parse::<u64>().ok());
+        let mib = number(block_mib)
+            .map_or(DEFAULT_ALLOCATION_LEN >> 20, |mib| mib.clamp(*BLOCK_MIB.start(), *BLOCK_MIB.end()));
+        Footprint {
+            block_len: mib << 20,
+            free_reserve_nanos: number(free_reserve_ms).map_or(0, |ms| ms.saturating_mul(1_000_000)),
+        }
+    }
+
+    /// Sets this process's footprint, once, before its first device: the consumer's choice (the
+    /// Metal bridge parses `METAL2VULKAN_BLOCK_MIB` and `METAL2VULKAN_FREE_RESERVE_MS` with
+    /// [`parse`](Self::parse); the runtime reads no environment). False where it was set, or read
+    /// by [`get`](Self::get), already: the footprint never changes under a live pool.
+    pub fn set(footprint: Footprint) -> bool {
+        FOOTPRINT.set(footprint).is_ok()
+    }
+
+    /// This process's footprint: what [`set`](Self::set) set, else [`DEFAULT`](Self::DEFAULT),
+    /// kept from the first call.
+    pub fn get() -> Footprint {
+        *FOOTPRINT.get_or_init(|| Footprint::DEFAULT)
+    }
+
+    /// Whether the pool keeps its reserves and makes memory ahead of need (`free_reserve_nanos`
+    /// 0): each class's first allocation at the device's making, another whenever it holds no
+    /// wholly free unit, and the staging region as the block-maker thread's first work.
+    pub fn keeps_reserve(self) -> bool {
+        self.free_reserve_nanos == 0
+    }
+
+    /// The staging region's length ([`crate::staging`]): the unit, at most 16 MiB.
+    pub fn staging_len(self) -> u64 {
+        self.block_len.min(crate::staging::REGION_LEN)
+    }
+}
+
+/// The unit of this process's pool ([`Footprint::block_len`]).
+fn allocation_len() -> u64 {
+    Footprint::get().block_len
+}
 
 /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
 /// the device's `bufferImageGranularity` where that is larger: no block shares a page of that
@@ -151,6 +238,25 @@ pub(crate) fn idle_due(since: u64, now: u64) -> Option<u64> {
     (now < due).then_some(due)
 }
 
+/// The idle rule's next free of a class and when it is due ([`host_time`](crate::host_time)):
+/// of `oldest`, the oldest idle allocation it weighs, as when it became idle, at
+/// [`IDLE_AGE_NANOS`]; of `reserve`, the class's reserve, at `reserve_age` where that is more than
+/// 0 ([`Footprint::free_reserve_nanos`]), and never where it is 0. The one due first; `None` where
+/// neither is.
+pub(crate) fn next_due<T: Copy>(
+    oldest: Option<(u64, T)>,
+    reserve: Option<(u64, T)>,
+    reserve_age: u64,
+) -> Option<(u64, T)> {
+    let surplus = oldest.map(|(since, memory)| (since.saturating_add(IDLE_AGE_NANOS), memory));
+    let reserve = (reserve.filter(|_| reserve_age > 0))
+        .map(|(since, memory)| (since.saturating_add(reserve_age), memory));
+    match (surplus, reserve) {
+        (Some(surplus), Some(reserve)) if reserve.0 < surplus.0 => Some(reserve),
+        (surplus, reserve) => surplus.or(reserve),
+    }
+}
+
 /// `MTLStorageMode` of a block, as the buffers in it see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryClass {
@@ -171,15 +277,16 @@ impl MemoryClass {
     const ALL: [MemoryClass; 2] = [MemoryClass::Private, MemoryClass::Shared];
 
     /// No Metal counterpart: the length of the allocations the device makes for the class ahead
-    /// of need, 16 MiB of either class.
+    /// of need, the unit: 16 MiB of either class, or what `METAL2VULKAN_BLOCK_MIB` sets for the
+    /// process ([`Footprint`]).
     ///
     /// A [`Device::take_block`](crate::Device::take_block) is a range of one of the class's
     /// allocations, the first with room; the block-maker thread makes another while none of the
     /// class's allocations of this length is wholly free. A take that no free range fits makes an
     /// allocation of this length, which later takes share, or of its own where it is longer, which
     /// only later takes of that length share.
-    pub const fn block_len(self) -> u64 {
-        ALLOCATION_LEN
+    pub fn block_len(self) -> u64 {
+        allocation_len()
     }
 
     /// The gauge of the bytes of the class's live allocations.
@@ -720,7 +827,7 @@ struct Allocation {
     /// the class's free bytes, and the idle rule frees it next, so the next allocation tries
     /// device-local memory again.
     retiring: bool,
-    /// A long allocation, longer than [`ALLOCATION_LEN`], that holds a block of a take after the
+    /// A long allocation, longer than the unit ([`MemoryClass::block_len`]), that holds a block of a take after the
     /// one it was made for, until it is idle again
     /// ([`Gauges::shared_long_reused_bytes`](crate::Gauges::shared_long_reused_bytes)).
     reused: bool,
@@ -731,11 +838,11 @@ struct Allocation {
 }
 
 impl Allocation {
-    /// Whether it is a unit allocation, of [`ALLOCATION_LEN`], which any take that fits shares,
+    /// Whether it is a unit allocation, of the unit ([`MemoryClass::block_len`]), which any take that fits shares,
     /// where a long one, made for a take longer than the unit, serves only a take of its own
     /// length.
     fn unit(&self) -> bool {
-        self.len <= ALLOCATION_LEN
+        self.len <= allocation_len()
     }
 
     /// Whether a take of `len` bytes may land in it: a unit allocation for any take, a long one
@@ -749,14 +856,16 @@ impl Allocation {
 ///
 /// A take is the first free range of the class's allocations that fits it, in the order the
 /// allocations were made; a long allocation serves only takes of its own length. Where none fits,
-/// the take makes an allocation itself, of [`ALLOCATION_LEN`] or of its own length where that is
+/// the take makes an allocation itself, of the unit ([`MemoryClass::block_len`]) or of its own length where that is
 /// longer. A block given back is a free range of its allocation at once. The block-maker thread
 /// ([`run`]) makes an allocation of a class while the class holds no wholly free unit
 /// ([`State::whole`]); a take never waits for it.
 ///
 /// The idle rule never frees the class's reserve, its last idle unit allocation in the order they
 /// were made, so it does not free what the block-maker thread would make again. A long allocation
-/// is never kept so.
+/// is never kept so. Where the process's footprint frees the reserve
+/// ([`Footprint::free_reserve_nanos`] more than 0), the block-maker thread makes nothing ahead of
+/// need, and the rule frees the reserve too once it has been idle that long ([`next_due`]).
 ///
 /// The idle rule runs on the block-maker thread as a block is taken or given back, and again when
 /// the oldest idle allocation reaches [`IDLE_AGE_NANOS`]: it frees each idle allocation of that
@@ -788,6 +897,8 @@ pub(crate) struct Pool {
     /// The alignment of a buffer of the pool's usage, which Vulkan holds the same for every such
     /// buffer.
     alignment: u64,
+    /// The process's footprint ([`Footprint::get`]): whether the idle rule frees the reserve too.
+    footprint: Footprint,
     /// For the device tests: each idle allocation the block-maker thread freed, as when it became
     /// idle, when its free began and when it ended, in nanoseconds of
     /// [`host_time`](crate::host_time).
@@ -808,7 +919,8 @@ pub(crate) enum Internal {
     ZeroSource,
     /// The parameter ring's next block ([`crate::ring`]).
     RingBlock,
-    /// The 16 MiB staging region of the copies between textures and the CPU
+    /// The staging region of the copies between textures and the CPU, asked at the device's
+    /// making only where the pool keeps its reserve ([`first_asked`])
     /// ([`crate::staging`]).
     StagingRegion,
 }
@@ -827,6 +939,16 @@ impl Internal {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+/// The internals the device's making asks of the block-maker thread, by [`Internal::index`]: all
+/// of them where the pool keeps its reserve ([`Footprint::keeps_reserve`]); else all but the
+/// staging region, which the first copy between a texture and the CPU makes
+/// ([`Work::stage`](crate::submit::Work::stage)), so a process that makes none holds none.
+pub(crate) fn first_asked(footprint: Footprint) -> [bool; INTERNALS] {
+    let mut asked = [true; INTERNALS];
+    asked[Internal::StagingRegion.index()] = footprint.keeps_reserve();
+    asked
 }
 
 /// For the device tests: what the block-maker thread does with the internals asked of it
@@ -1025,6 +1147,11 @@ impl Pool {
         self.alignment
     }
 
+    /// The process's footprint, as the pool read it at its making ([`Footprint::get`]).
+    pub(crate) fn footprint(&self) -> Footprint {
+        self.footprint
+    }
+
     /// The pool of a device whose `bufferImageGranularity` is `granularity`, and whose buffers of
     /// the pool's usage have the alignment `alignment`.
     pub(crate) fn new(
@@ -1042,7 +1169,7 @@ impl Pool {
                 failed: [false, false],
                 freed_at: [0, 0],
                 // The device's fixed-size internals: the block-maker thread's first work.
-                asked: [true; INTERNALS],
+                asked: first_asked(Footprint::get()),
                 making: None,
                 stop: false,
                 next_id: 1,
@@ -1066,6 +1193,7 @@ impl Pool {
             counters,
             granule: GRANULE.max(granularity.next_power_of_two()),
             alignment,
+            footprint: Footprint::get(),
             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
             frees: Mutex::new(Vec::new()),
         }
@@ -1284,7 +1412,7 @@ impl Pool {
     /// Takes a block of `class` of at least `len` bytes for `core`: the first free range that
     /// fits, in the order the allocations were made, a long allocation only for a take of its own
     /// length; with no Vulkan call. Where none fits, a range of an allocation made here, of
-    /// [`ALLOCATION_LEN`] or the block's length where that is longer, which the consumer's
+    /// the unit ([`MemoryClass::block_len`]) or the block's length where that is longer, which the consumer's
     /// [`BlockMappings::map`] maps first, counted at `site`. A block's bytes are undefined.
     ///
     /// Err: [`Limit::BlockLen`] past the device's longest allocation or buffer;
@@ -1345,7 +1473,7 @@ impl Pool {
     }
 
     /// Makes block `id` of `len` bytes at a multiple of `align` at the start of an allocation of
-    /// its own, of [`ALLOCATION_LEN`] or `len` where that is longer, whose rest later takes share,
+    /// its own, of the unit ([`MemoryClass::block_len`]) or `len` where that is longer, whose rest later takes share,
     /// counted at `site`; the consumer maps the allocation first.
     fn own(
         &self,
@@ -1357,7 +1485,7 @@ impl Pool {
         site: Site,
     ) -> Result<Memory, Error> {
         let started = crate::host_time();
-        let mut allocation = make_allocation(core, class, len.max(ALLOCATION_LEN), Some(site))?;
+        let mut allocation = make_allocation(core, class, len.max(allocation_len()), Some(site))?;
         let made = crate::host_time();
         allocation.made = (started, made.saturating_sub(started));
         let bytes = allocation.len;
@@ -1521,16 +1649,18 @@ impl Pool {
     /// The idle rule for `class` at `now` ([`host_time`](crate::host_time)): its next allocation
     /// to free is a retiring one, a spilled one that emptied, so the next allocation tries
     /// device-local memory again; else the oldest idle one it weighs ([`State::aging`]), once it
-    /// has been idle for [`IDLE_AGE_NANOS`].
+    /// has been idle for [`IDLE_AGE_NANOS`]; or the reserve, where the footprint frees it, once it
+    /// has been idle for [`Footprint::free_reserve_nanos`] ([`next_due`]), whichever is due first.
     fn rule(&self, state: &State, class: MemoryClass, now: u64) -> Rule {
         let allocations = &state.allocations[class.index()];
         if let Some(retiring) = (allocations.iter()).find(|allocation| allocation.retiring) {
             return Rule::Free(retiring.memory);
         }
-        match state.aging(class).0.first() {
-            Some(&(since, memory)) => {
-                idle_due(since, now).map_or(Rule::Free(memory), Rule::KeepUntil)
-            }
+        let oldest = state.aging(class).0.first().copied();
+        let reserve = (state.reserve(class)).map(|reserve| (reserve.idle_since, reserve.memory));
+        match next_due(oldest, reserve, self.footprint.free_reserve_nanos) {
+            Some((due, memory)) if now >= due => Rule::Free(memory),
+            Some((due, _)) => Rule::KeepUntil(due),
             None => Rule::Keep,
         }
     }
@@ -1686,7 +1816,7 @@ impl State {
         self.asked[internal.index()] || self.making == Some(internal)
     }
 
-    /// Whether the class holds a wholly free unit: a unit allocation of [`ALLOCATION_LEN`], not
+    /// Whether the class holds a wholly free unit: a unit allocation of the unit ([`MemoryClass::block_len`]), not
     /// retiring, that no block holds, so a take of up to a whole unit has a free range with no
     /// Vulkan call. The block-maker thread makes the class's next allocation while it holds none
     /// ([`run`]), and the idle rule keeps the last such unit in the order made, the reserve
@@ -1739,7 +1869,7 @@ impl State {
 
     /// The class's idle allocations the idle rule weighs, as when each became idle and its memory,
     /// the oldest first, and the bytes of its reserve. The last idle unit allocation, of
-    /// [`ALLOCATION_LEN`], in the order the allocations were made is the reserve, the class's
+    /// the unit ([`MemoryClass::block_len`]), in the order the allocations were made is the reserve, the class's
     /// wholly free unit ([`whole`](Self::whole)): the rule neither weighs nor frees it. Takes land
     /// in the first allocation with room, so the last is the one they reach last, and a class whose
     /// takes come and go within a unit's bytes keeps its reserve with no allocation made or freed.
@@ -1748,13 +1878,20 @@ impl State {
     fn aging(&self, class: MemoryClass) -> (Vec<(u64, vk::DeviceMemory)>, u64) {
         let idle = (self.allocations[class.index()].iter())
             .filter(|allocation| allocation.live == 0 && !allocation.retiring);
-        let reserve = idle.clone().rfind(|allocation| allocation.unit());
+        let reserve = self.reserve(class);
         let mut weighed: Vec<(u64, vk::DeviceMemory)> = idle
             .filter(|allocation| reserve.is_none_or(|reserve| reserve.memory != allocation.memory))
             .map(|allocation| (allocation.idle_since, allocation.memory))
             .collect();
         weighed.sort_unstable_by_key(|&(since, _)| since);
         (weighed, reserve.map_or(0, |reserve| reserve.len))
+    }
+
+    /// The class's reserve: its last idle unit allocation, not retiring, in the order the
+    /// allocations were made ([`aging`](Self::aging)).
+    fn reserve(&self, class: MemoryClass) -> Option<&Allocation> {
+        (self.allocations[class.index()].iter())
+            .rfind(|allocation| allocation.live == 0 && !allocation.retiring && allocation.unit())
     }
 
     /// Takes the allocation of `class` whose memory is `memory` out of the pool, for the caller to
@@ -1851,7 +1988,7 @@ pub(crate) fn buffer_alignment(device: &ash::Device) -> u64 {
 /// `None` where it was not made or not mapped.
 fn ahead(core: &Core, class: MemoryClass) -> Option<Allocation> {
     let started = crate::host_time();
-    let mut allocation = make_allocation(core, class, ALLOCATION_LEN, None).ok()?;
+    let mut allocation = make_allocation(core, class, allocation_len(), None).ok()?;
     allocation.made = (started, crate::host_time() - started);
     (core.counters).timed(Part::MakerMake, allocation.len, allocation.made.1, true);
     let (allocation, mapped) = core.pool.map_made(core, allocation, class, false);
@@ -1866,8 +2003,13 @@ fn ahead(core: &Core, class: MemoryClass) -> Option<Allocation> {
 /// allocation, and has the consumer map each, so the consumer's first
 /// blocks of each class are ranges of it as the device is ready, and nothing is allocated beside
 /// the consumer's first calls. Where one is not made, the block-maker thread tries again after
+/// the class's next take or give-back. Nothing where the pool makes nothing ahead of need
+/// ([`Footprint::keeps_reserve`]): the first take of each class makes its allocation.
 /// the class's next take or give-back.
 pub(crate) fn stock(core: &Core) {
+    if !core.pool.footprint.keeps_reserve() {
+        return;
+    }
     // Made ahead of need, as the block-maker thread's are: counted with them.
     make_ahead_here(Some(Arc::clone(&core.submit_calls)));
     for class in MemoryClass::ALL {
@@ -1912,6 +2054,29 @@ pub(crate) fn run(core: Arc<Core>) {
         let mut held = false;
         if state.stop {
             return;
+        }
+        // The staging region, idle past the reserve's age where the pool frees it
+        // ([`Footprint::free_reserve_nanos`]): weighed first, under the work lock alone, so every
+        // check after it reads the pool as it is now.
+        let mut region_due = None;
+        if !pool.footprint.keeps_reserve() {
+            drop(state);
+            let age = pool.footprint.free_reserve_nanos;
+            match core.work.idle_region(&core, crate::host_time(), age) {
+                Some(Ok(region)) => {
+                    // SAFETY: no span of it is live, so no work that used it is pending, and no
+                    // host reads or writes it.
+                    unsafe { region.free(&core) };
+                    state = pool.lock();
+                    continue;
+                }
+                Some(Err(at)) => region_due = Some(at),
+                None => {}
+            }
+            state = pool.lock();
+            if state.stop {
+                continue;
+            }
         }
         if let Some(internal) = (Internal::ALL.into_iter()).find(|i| state.asked[i.index()]) {
             // Taken up before the make: an ask made while it runs (the ring asks again once it has
@@ -1959,7 +2124,9 @@ pub(crate) fn run(core: Arc<Core>) {
             state = pool.lock();
             continue;
         }
+        // Made ahead of need only where the pool keeps a reserve ([`Footprint::keeps_reserve`]).
         let wanted = (MemoryClass::ALL.into_iter())
+            .filter(|_| pool.footprint.keeps_reserve())
             .find(|&class| !state.failed[class.index()] && !state.whole(class));
         if let Some(class) = wanted {
             drop(state);
@@ -1980,7 +2147,8 @@ pub(crate) fn run(core: Arc<Core>) {
         // The idle rule, both classes: the next allocation to free; first, a preprocess region
         // idle for the idle age, and a ring block.
         let now = crate::host_time();
-        let mut wake: Option<Duration> = None;
+        let mut wake: Option<Duration> =
+            region_due.map(|at: u64| Duration::from_nanos(at.saturating_sub(now)));
         match (core.indirect.as_ref()).and_then(|indirect| indirect.due(now)) {
             Some(Ok(region)) => {
                 drop(state);
