@@ -111,10 +111,10 @@ RUNTIME_FLOOR = {
             "shaderStorageImageArrayDynamicIndexing", "shaderStorageImageWriteWithoutFormat",
             "shaderStorageImageExtendedFormats", "samplerAnisotropy",
             "shaderImageGatherExtended", "shaderInt16", "independentBlend",
-            "fragmentStoresAndAtomics", "logicOp", "fullDrawIndexUint32", "imageCubeArray",
+            "fragmentStoresAndAtomics", "fullDrawIndexUint32", "imageCubeArray",
             "depthBiasClamp", "drawIndirectFirstInstance", "depthClamp",
             "tessellationShader", "largePoints",
-            "dualSrcBlend", "sampleRateShading",
+            "sampleRateShading",
             "occlusionQueryPrecise")},
         "VkPhysicalDeviceVulkan11Features": {member: True for member in (
             "storageBuffer16BitAccess", "multiview", "shaderDrawParameters")},

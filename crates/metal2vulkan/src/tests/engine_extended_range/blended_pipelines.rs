@@ -410,11 +410,11 @@ fn unwritten_and_masked_extended_range_attachments_are_made() {
 /// attachment is refused `NotImplemented(Format)`, as on every device: no device would make it.
 /// The floor does not require `R16G16B16A16_UNORM` as a blended color attachment, so a
 /// `BGRA10_XR` one under premultiplied source-over is refused naming it
-/// ([`floor_lacks_the_image`]). On the floor's description with it ([`with_the_unorm_image`]), it
-/// is made, its destination factors read from the second output (`dualSrcBlend`, which the floor
-/// requires); without `dualSrcBlend` too, it is refused naming the feature, and a blend of
-/// constant factors (plus) is still made. The unwritten attachment, which takes no blend, is made
-/// on both.
+/// ([`floor_lacks_the_image`]). On the floor's description with it ([`with_the_unorm_image`]),
+/// `dualSrcBlend` is optional: a device without it refuses the blend naming the feature, and a
+/// device with it and a dual-source attachment limit makes it, its destination factors read from
+/// the second output. A blend of constant factors (plus) is made on both. The unwritten
+/// attachment, which takes no blend, is made on both.
 #[test]
 fn the_floor_blends_bgra10_xr_codes_and_refuses_its_twin() {
     let Some(library) = library() else {
@@ -441,13 +441,15 @@ fn the_floor_blends_bgra10_xr_codes_and_refuses_its_twin() {
         .join(format!("{stem}.json"));
     let text = std::fs::read_to_string(path).expect("profile");
     let floor = DeviceDescription::from_khronos_json(&text, None).expect("description");
+    let mut image_floor = floor.clone();
+    image_floor.features.insert(VkFeature::DualSrcBlend);
+    image_floor.limits.max_fragment_dual_src_attachments = 1;
+    let image_floor = Device::from_queries(image_floor).expect("device");
     let mut desc = with_the_unorm_image(floor);
-    let paired = Device::from_queries(desc.clone()).expect("device");
-    assert!(
-        desc.features.remove(&VkFeature::DualSrcBlend),
-        "the floor's"
-    );
-    let single = Device::from_queries(desc).expect("device");
+    let single = Device::from_queries(desc.clone()).expect("device");
+    desc.features.insert(VkFeature::DualSrcBlend);
+    desc.limits.max_fragment_dual_src_attachments = 1;
+    let paired = Device::from_queries(desc).expect("device");
     let compile = |dev: &Device, pf: PixelFormat, factors: [F; 4], fill: Option<&str>| {
         let mut d = RenderPipelineDescriptor::new(function("rt6_fill_vertex"));
         d.fragment = fill.map(function);
@@ -456,7 +458,7 @@ fn the_floor_blends_bgra10_xr_codes_and_refuses_its_twin() {
     };
     for fill in ["rt6_fill_rgba16float", "rt6_fill_rgba32float"] {
         let what = format!("{stem} {fill}");
-        match compile(&device(stem), PixelFormat::BGRA10XR, over, Some(fill)) {
+        match compile(&image_floor, PixelFormat::BGRA10XR, over, Some(fill)) {
             Err(Error::Unsupported(u)) => floor_lacks_the_image(&u, &what),
             other => panic!("{what}: {:?}", other.map(|_| ())),
         }

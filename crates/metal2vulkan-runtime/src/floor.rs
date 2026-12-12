@@ -672,11 +672,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // whose `strictLines` is set (lavapipe, NVIDIA's driver). Vulkan 1.4 requires it of every
     // device.
     feature!(line_rasterization.bresenham_lines => BresenhamLines),
-    // A render pipeline's logic operation (private render state), the device's own `logicOp`. A
-    // device without it would compute the operation in the fragment function, which needs
-    // fragment interlock or raster-order attachment access, neither in the floor. Every floor
-    // driver reports it.
-    feature!(core.logic_op => LogicOp),
     // An indexed draw's 32-bit indices past `2^24 - 1`, which Metal draws. Vulkan 1.4 and
     // Roadmap 2022 require it of every device.
     feature!(core.full_draw_index_uint32 => FullDrawIndexUint32),
@@ -707,10 +702,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
     // of every device.
     feature!(core.large_points),
-    // A fragment function's second output for a colour attachment (`[[color(0), index(1)]]`)
-    // blends with its first, as Metal's dual-source blending does. A device without it is below
-    // the floor.
-    feature!(core.dual_src_blend => DualSrcBlend),
     // A fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, runs once
     // per covered sample, as Metal runs it. Vulkan 1.4 and Roadmap 2022 require it of every device.
     feature!(core.sample_rate_shading => SampleRateShading),
@@ -802,6 +793,20 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     feature!(robustness2.robust_image_access2 => RobustImageAccess2),
     feature!(robustness2.null_descriptor => NullDescriptor),
 ];
+
+/// The feature device creation enables where the device reports it, for a render pipeline's logic
+/// operation (private render state), the device's own `logicOp`. On a device without it the
+/// translator takes `Copy` and `NoOp`, which need no operation, and refuses a pipeline of any
+/// other operation (`pipeline::private_state`). No answer chooses a second form.
+pub(crate) const LOGIC_OPS: &[Feature] = &[feature!(core.logic_op => LogicOp)];
+
+/// The feature device creation enables where the device reports it, for a fragment function's
+/// second output for a colour attachment (`[[color(0), index(1)]]`) blended with its first, as
+/// Metal's dual-source blending does. On a device without it the translator refuses a pipeline
+/// whose blend reads the second source, and lowers in the fragment function the extended-range
+/// blends that would take it. No answer chooses a second form.
+pub(crate) const DUAL_SOURCE_BLENDS: &[Feature] =
+    &[feature!(core.dual_src_blend => DualSrcBlend)];
 
 /// The feature of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): enabled where the
 /// device reads attachments and reports it, and not otherwise; a device that reads attachments
@@ -1014,6 +1019,8 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
     PORTABILITY,
     PORTABILITY_STATED,
     OPTIONAL,
+    LOGIC_OPS,
+    DUAL_SOURCE_BLENDS,
     ATTACHMENT_READS,
     RASTER_ORDER,
     STEP_RATES,
@@ -1685,6 +1692,8 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
         return Err(BelowFloor { missing });
     };
     for feature in (OPTIONAL.iter().chain(PORTABILITY_STATED))
+        .chain(LOGIC_OPS)
+        .chain(DUAL_SOURCE_BLENDS)
         .chain(STEP_RATES)
         .chain(MIN_LOD_CLAMPS)
         .chain(FILL_MODES)

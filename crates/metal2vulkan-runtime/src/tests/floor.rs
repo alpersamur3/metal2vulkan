@@ -9,8 +9,9 @@ use crate::floor::{
     MemoryTypes, Missing, Queried, ALPHA_TO_ONE, ATTACHMENT_READS, ATTACHMENT_READ_EXTENSIONS,
     BARYCENTRICS, BARYCENTRIC_EXTENSIONS, BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS,
     CALIBRATION_EXTENSIONS, CLIP_DISTANCES, DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE,
-    FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS,
-    MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS, MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS,
+    DUAL_SOURCE_BLENDS, FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS, INSTANCE_EXTENSIONS,
+    LINEAR_ATTACHMENTS, LOGIC_OPS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS, MULTI_VIEWPORTS, OPTIONAL,
+    OPTIONAL_EXTENSIONS,
     OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY,
     PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY, SHARED_MEMORY,
     STEP_RATES, TESS_POINT_SIZES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION, VERTEX_STORES,
@@ -531,7 +532,7 @@ fn each_missing_feature_is_named() {
     const V13: &str = "VkPhysicalDeviceVulkan13Features";
     const CORE: &str = "VkPhysicalDeviceFeatures";
     type Clear = fn(&mut Features);
-    let cases: [(Clear, Missing); 60] = [
+    let cases: [(Clear, Missing); 58] = [
         (
             |f| f.vulkan12.buffer_device_address = vk::FALSE,
             feature(V12, "bufferDeviceAddress"),
@@ -693,10 +694,6 @@ fn each_missing_feature_is_named() {
             feature(CORE, "tessellationShader"),
         ),
         (
-            |f| f.core.dual_src_blend = vk::FALSE,
-            feature(CORE, "dualSrcBlend"),
-        ),
-        (
             |f| f.core.sample_rate_shading = vk::FALSE,
             feature(CORE, "sampleRateShading"),
         ),
@@ -760,7 +757,6 @@ fn each_missing_feature_is_named() {
             |f| f.core.shader_image_gather_extended = vk::FALSE,
             feature(CORE, "shaderImageGatherExtended"),
         ),
-        (|f| f.core.logic_op = vk::FALSE, feature(CORE, "logicOp")),
         (
             |f| f.core.full_draw_index_uint32 = vk::FALSE,
             feature(CORE, "fullDrawIndexUint32"),
@@ -807,6 +803,29 @@ fn each_missing_feature_is_named() {
         clear(&mut device.features);
         assert_eq!(only_missing(&device), expected);
     }
+}
+
+/// A Mali-G720- or Immortalis-G925-shaped device (lacking `logicOp` and `dualSrcBlend`) is above
+/// the floor, with both left off: the translator refuses only the pipelines that need them.
+#[test]
+fn a_device_without_logic_operations_or_dual_source_blends_is_above_the_floor() {
+    use metal2vulkan::device::VkFeature;
+    let mut device = at_the_floor();
+    device.features.core.logic_op = vk::FALSE;
+    device.features.core.dual_src_blend = vk::FALSE;
+    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    assert_eq!(capabilities.features.core.logic_op, vk::FALSE);
+    assert_eq!(capabilities.features.core.dual_src_blend, vk::FALSE);
+    let enabled = crate::floor::shader_enables(&capabilities);
+    assert!(!enabled.features.contains(&VkFeature::LogicOp));
+    assert!(!enabled.features.contains(&VkFeature::DualSrcBlend));
+    // Reported, each is enabled.
+    let capabilities = decide(&at_the_floor()).unwrap_or_else(|below| panic!("{below}"));
+    assert_eq!(capabilities.features.core.logic_op, vk::TRUE);
+    assert_eq!(capabilities.features.core.dual_src_blend, vk::TRUE);
+    let enabled = crate::floor::shader_enables(&capabilities);
+    assert!(enabled.features.contains(&VkFeature::LogicOp));
+    assert!(enabled.features.contains(&VkFeature::DualSrcBlend));
 }
 
 #[test]
@@ -2326,6 +2345,14 @@ fn the_readme_states_the_floor() {
         (
             ["Extended-dynamic-state feature", "Structure", "Used for"],
             EXTENDED_DYNAMIC_STATE,
+        ),
+        (
+            ["Logic-operation feature", "Structure", "Used for"],
+            LOGIC_OPS,
+        ),
+        (
+            ["Dual-source feature", "Structure", "Used for"],
+            DUAL_SOURCE_BLENDS,
         ),
         (
             ["Mesh-stage feature", "Structure", "Used for"],
