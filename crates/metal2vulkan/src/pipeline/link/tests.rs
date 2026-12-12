@@ -179,6 +179,7 @@ pub(super) fn artifact(
         reconvergence: Reconvergence::Guaranteed,
         precision: Vec::new(),
         strategies: StrategyCensus::default(),
+        blob: None,
         stats: crate::pipeline::artifact::ModuleStats::default(),
         requirements,
         variant_bits: 0,
@@ -1243,7 +1244,7 @@ fn a_second_plane_class_is_set_two_s_array() {
     let mut below = crate::pipeline::testing::description("amd-780m-radv").expect("profile");
     below
         .limits
-        .max_per_stage_descriptor_update_after_bind_sampled_images = 196_608;
+        .max_per_stage_descriptor_update_after_bind_sampled_images = 65_535;
     let below = (crate::device::Device::from_queries(below).expect("device"))
         .profile()
         .clone();
@@ -1276,10 +1277,10 @@ fn second_plane_budgets_include_the_occupancy_buffer_without_native_nulls() {
             .profile()
             .second_planes()
     };
-    assert!(fits(458_752, 482_752, true));
-    assert!(!fits(458_752, 482_753, false));
-    assert!(!fits(458_753, 482_752, false));
-    assert!(fits(458_753, 482_753, false));
+    assert!(fits(114_688, 130_048, true));
+    assert!(!fits(114_688, 130_049, false));
+    assert!(!fits(114_689, 130_048, false));
+    assert!(fits(114_689, 130_049, false));
 }
 
 // ---- Stage-interface locations ----

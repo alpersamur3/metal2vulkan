@@ -1082,13 +1082,13 @@ fn a_storage_slot_written_at_a_run_time_level_is_an_element_of_its_run() {
 /// Set 1's fixed arrays under the identity domains: binding, descriptor type and count.
 fn identity_arrays(p: &DeviceProfile) -> Vec<(u32, vk::DescriptorType, u32)> {
     let mut arrays = vec![
-        (0, vk::DescriptorType::SAMPLED_IMAGE, 65_536),
-        (1, vk::DescriptorType::STORAGE_IMAGE, 65_536),
-        (2, vk::DescriptorType::SAMPLER, 4_000),
-        (3, vk::DescriptorType::SAMPLER, 4_000),
-        (4, vk::DescriptorType::SAMPLER, 4_000),
-        (5, vk::DescriptorType::UNIFORM_TEXEL_BUFFER, 65_536),
-        (6, vk::DescriptorType::STORAGE_TEXEL_BUFFER, 65_536),
+        (0, vk::DescriptorType::SAMPLED_IMAGE, 16_384),
+        (1, vk::DescriptorType::STORAGE_IMAGE, 16_384),
+        (2, vk::DescriptorType::SAMPLER, 2_560),
+        (3, vk::DescriptorType::SAMPLER, 2_560),
+        (4, vk::DescriptorType::SAMPLER, 2_560),
+        (5, vk::DescriptorType::UNIFORM_TEXEL_BUFFER, 16_384),
+        (6, vk::DescriptorType::STORAGE_TEXEL_BUFFER, 16_384),
     ];
     if !p.fields().descriptors.null_descriptor {
         arrays.push((
