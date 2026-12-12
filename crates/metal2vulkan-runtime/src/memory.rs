@@ -45,9 +45,13 @@ const DEFAULT_ALLOCATION_LEN: u64 = 16 << 20;
 /// The fewest and the most MiB `METAL2VULKAN_BLOCK_MIB` sets the unit to.
 const BLOCK_MIB: std::ops::RangeInclusive<u64> = 1..=64;
 
+/// The fewest and the most milliseconds `METAL2VULKAN_IDLE_MS` sets the surplus idle age to when
+/// nonzero.
+const IDLE_MS: std::ops::RangeInclusive<u64> = 50..=60_000;
+
 /// The pool's footprint in this process: the unit's length and how long the pool keeps a class's
-/// reserve, set once by the consumer ([`Footprint::set`]; the Metal bridge takes it from these
-/// variables of its process) and kept ([`Footprint::get`]).
+/// reserve and surplus idle allocations, set once by the consumer ([`Footprint::set`]; the Metal
+/// bridge takes it from these variables of its process) and kept ([`Footprint::get`]).
 ///
 /// - `METAL2VULKAN_BLOCK_MIB` (whole MiB, `1..=64`, clamped; 16 where unset or not a number): the
 ///   unit, [`MemoryClass::block_len`], the length of the pool's allocations, of the texture
@@ -59,10 +63,13 @@ const BLOCK_MIB: std::ops::RangeInclusive<u64> = 1..=64;
 ///   thread whenever a class holds no wholly free unit, and never freed. More than 0 makes nothing
 ///   ahead of need: no first allocations, no reserve, no staging region before the first copy
 ///   between a texture and the CPU; the idle rule frees a class's last idle unit too once it has
-///   been idle that long (the others still at [`IDLE_AGE_NANOS`]), a set of texture blocks keeps
-///   no empty block ([`crate::places`]), and the staging region goes once no span of it was live
-///   for that long. A process that stopped drawing then holds no pool memory at all. The trade:
-///   its next take makes its allocation on the caller's thread.
+///   been idle that long (the others at [`Footprint::idle_age_nanos`]), a set of texture blocks
+///   keeps no empty block ([`crate::places`]), and the staging region goes once no span of it was
+///   live for that long. A process that stopped drawing then holds no pool memory at all. The
+///   trade: its next take makes its allocation on the caller's thread.
+/// - `METAL2VULKAN_IDLE_MS` (milliseconds; 0 or unset keeps [`IDLE_AGE_NANOS`] = 250 ms; positive
+///   values clamped to `50..=60_000` ms): how long surplus idle allocations (including long
+///   allocations larger than `block_len`) stay warm in the pool before `vkFreeMemory`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Footprint {
     /// The unit, in bytes: a whole number of MiB.
@@ -71,28 +78,48 @@ pub struct Footprint {
     /// kept idle, in nanoseconds of [`host_time`](crate::host_time); 0 keeps them for the
     /// device's life.
     pub free_reserve_nanos: u64,
+    /// How long surplus idle allocations are kept before `vkFreeMemory`, in nanoseconds of
+    /// [`host_time`](crate::host_time); defaults to [`IDLE_AGE_NANOS`] (250 ms).
+    pub idle_age_nanos: u64,
 }
 
 /// This process's footprint ([`Footprint::set`], [`Footprint::get`]).
 static FOOTPRINT: std::sync::OnceLock<Footprint> = std::sync::OnceLock::new();
 
 impl Footprint {
-    /// The footprint with neither variable set: 16 MiB units, the reserve kept.
+    /// The footprint with no variable set: 16 MiB units, the reserve kept, 250 ms surplus idle age.
     pub const DEFAULT: Footprint = Footprint {
         block_len: DEFAULT_ALLOCATION_LEN,
         free_reserve_nanos: 0,
+        idle_age_nanos: IDLE_AGE_NANOS,
     };
 
     /// The footprint the two variables' values give (`METAL2VULKAN_BLOCK_MIB`,
-    /// `METAL2VULKAN_FREE_RESERVE_MS`), `None` for one unset. A value that is not a whole number
-    /// counts as unset; the unit is clamped to `1..=64` MiB.
+    /// `METAL2VULKAN_FREE_RESERVE_MS`), `None` for one unset, with the default surplus idle age.
     pub fn parse(block_mib: Option<&str>, free_reserve_ms: Option<&str>) -> Footprint {
+        Self::parse_with_idle(block_mib, free_reserve_ms, None)
+    }
+
+    /// The footprint the three variables' values give (`METAL2VULKAN_BLOCK_MIB`,
+    /// `METAL2VULKAN_FREE_RESERVE_MS`, `METAL2VULKAN_IDLE_MS`), `None` for one unset. A value that
+    /// is not a whole number counts as unset; the unit is clamped to `1..=64` MiB, and a positive
+    /// surplus idle age is clamped to `50..=60_000` ms (0 or unset keeps [`IDLE_AGE_NANOS`]).
+    pub fn parse_with_idle(
+        block_mib: Option<&str>,
+        free_reserve_ms: Option<&str>,
+        idle_ms: Option<&str>,
+    ) -> Footprint {
         let number = |value: Option<&str>| value.and_then(|value| value.trim().parse::<u64>().ok());
         let mib = number(block_mib)
             .map_or(DEFAULT_ALLOCATION_LEN >> 20, |mib| mib.clamp(*BLOCK_MIB.start(), *BLOCK_MIB.end()));
+        let idle_age_nanos = match number(idle_ms) {
+            Some(ms) if ms > 0 => ms.clamp(*IDLE_MS.start(), *IDLE_MS.end()) * 1_000_000,
+            _ => IDLE_AGE_NANOS,
+        };
         Footprint {
             block_len: mib << 20,
             free_reserve_nanos: number(free_reserve_ms).map_or(0, |ms| ms.saturating_mul(1_000_000)),
+            idle_age_nanos,
         }
     }
 
@@ -248,7 +275,17 @@ pub(crate) fn next_due<T: Copy>(
     reserve: Option<(u64, T)>,
     reserve_age: u64,
 ) -> Option<(u64, T)> {
-    let surplus = oldest.map(|(since, memory)| (since.saturating_add(IDLE_AGE_NANOS), memory));
+    next_due_with_idle(oldest, reserve, IDLE_AGE_NANOS, reserve_age)
+}
+
+/// Like [`next_due`], with an explicit surplus `idle_age` ([`Footprint::idle_age_nanos`]).
+pub(crate) fn next_due_with_idle<T: Copy>(
+    oldest: Option<(u64, T)>,
+    reserve: Option<(u64, T)>,
+    idle_age: u64,
+    reserve_age: u64,
+) -> Option<(u64, T)> {
+    let surplus = oldest.map(|(since, memory)| (since.saturating_add(idle_age), memory));
     let reserve = (reserve.filter(|_| reserve_age > 0))
         .map(|(since, memory)| (since.saturating_add(reserve_age), memory));
     match (surplus, reserve) {
@@ -1658,7 +1695,12 @@ impl Pool {
         }
         let oldest = state.aging(class).0.first().copied();
         let reserve = (state.reserve(class)).map(|reserve| (reserve.idle_since, reserve.memory));
-        match next_due(oldest, reserve, self.footprint.free_reserve_nanos) {
+        match next_due_with_idle(
+            oldest,
+            reserve,
+            self.footprint.idle_age_nanos,
+            self.footprint.free_reserve_nanos,
+        ) {
             Some((due, memory)) if now >= due => Rule::Free(memory),
             Some((due, _)) => Rule::KeepUntil(due),
             None => Rule::Keep,

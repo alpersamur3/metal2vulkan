@@ -5,7 +5,7 @@
 //! the staging region only where the reserve is kept; and the texture blocks a set gives back. The
 //! values are parsed apart from the process's environment, so no test races another on it.
 
-use crate::memory::{first_asked, next_due, Footprint, Internal, IDLE_AGE_NANOS};
+use crate::memory::{first_asked, next_due, next_due_with_idle, Footprint, Internal, IDLE_AGE_NANOS};
 use crate::places::returns;
 use crate::staging::{Ring, REGION_LEN};
 
@@ -118,4 +118,28 @@ fn a_set_gives_back_every_empty_block_where_the_pool_keeps_no_reserve() {
     // No reserve: even the last empty block goes back, for the pool's idle rule to free.
     assert!(returns(true, 1, false), "the last empty unit block goes back");
     assert!(returns(false, 0, false));
+}
+
+#[test]
+fn the_surplus_idle_age_defaults_to_250_ms_and_clamps_to_50_ms_through_60_s() {
+    let idle = |ms: Option<&str>| Footprint::parse_with_idle(None, None, ms).idle_age_nanos;
+    assert_eq!(Footprint::DEFAULT.idle_age_nanos, IDLE_AGE_NANOS);
+    assert_eq!(idle(None), IDLE_AGE_NANOS);
+    assert_eq!(idle(Some("0")), IDLE_AGE_NANOS, "0 keeps the 250 ms default");
+    assert_eq!(idle(Some("x")), IDLE_AGE_NANOS, "not a number counts as unset");
+    assert_eq!(idle(Some("10")), 50 * MS, "below 50 ms clamps up");
+    assert_eq!(idle(Some("5000")), 5000 * MS);
+    assert_eq!(idle(Some("15000")), 15_000 * MS);
+    assert_eq!(idle(Some("999999")), 60_000 * MS, "above 60 s clamps down");
+    // Longer surplus idle age keeps long/surplus allocations warm past 250 ms.
+    let five_s = idle(Some("5000"));
+    assert_eq!(
+        next_due_with_idle(Some((10 * MS, 's')), Some((0, 'r')), five_s, 0),
+        Some((5010 * MS, 's'))
+    );
+    assert_eq!(
+        next_due_with_idle(Some((10 * MS, 's')), Some((0, 'r')), five_s, 2000 * MS),
+        Some((2000 * MS, 'r')),
+        "a shorter reserve age still fires before the longer surplus idle age"
+    );
 }
