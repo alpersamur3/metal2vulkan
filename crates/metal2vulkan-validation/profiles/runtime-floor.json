@@ -1119,7 +1119,6 @@
     "m2v_runtime_floor": {
       "extensions": {
         "VK_KHR_swapchain": 1,
-        "VK_EXT_robustness2": 1,
         "VK_EXT_line_rasterization": 1
       },
       "features": {
@@ -1190,9 +1189,6 @@
           "pipelineCreationCacheControl": true,
           "maintenance4": true
         },
-        "VkPhysicalDeviceRobustness2FeaturesEXT": {
-          "nullDescriptor": true
-        },
         "VkPhysicalDeviceLineRasterizationFeaturesEXT": {
           "bresenhamLines": true
         }
@@ -1220,8 +1216,8 @@
           "maxDescriptorSetUpdateAfterBindStorageImages": 196608,
           "maxPerStageDescriptorUpdateAfterBindSamplers": 24000,
           "maxDescriptorSetUpdateAfterBindSamplers": 24000,
-          "maxPerStageUpdateAfterBindResources": 393224,
-          "maxUpdateAfterBindDescriptorsInAllPools": 417216
+          "maxPerStageUpdateAfterBindResources": 393225,
+          "maxUpdateAfterBindDescriptorsInAllPools": 417217
         }
       }
     },

@@ -97,6 +97,53 @@ fn an_index_has_one_grant_at_a_time() {
     grants.grant(class, 15, 1).expect("the next index");
 }
 
+#[test]
+fn occupancy_bitset_tracks_slots_and_keeps_element_zero_clear() {
+    use crate::arrays::Occupancy;
+    let mut slots = Occupancy::new();
+    slots.set(0, 0, true);
+    assert!(slots.take().is_none());
+    slots.set(0, 5, true);
+    let previous = slots.take().unwrap();
+    slots.set(0, 6, true);
+    assert_eq!(slots.take().unwrap(), (0, 96u32.to_ne_bytes().to_vec()));
+    slots.set(0, 6, false);
+    assert_eq!(slots.take().unwrap(), previous);
+    assert_eq!(previous, (0, 32u32.to_ne_bytes().to_vec()));
+}
+
+#[test]
+fn of_the_device_accepts_occupancy_binding_only_when_emulating_null_descriptor() {
+    use crate::pipeline::is_set1_binding;
+    use ash::vk;
+    use metal2vulkan::pipeline::OCCUPANCY_BINDING;
+
+    assert!(is_set1_binding(
+        0,
+        vk::DescriptorType::SAMPLED_IMAGE,
+        65_536,
+        false
+    ));
+    assert!(is_set1_binding(
+        OCCUPANCY_BINDING,
+        vk::DescriptorType::STORAGE_BUFFER,
+        1,
+        true
+    ));
+    assert!(!is_set1_binding(
+        OCCUPANCY_BINDING,
+        vk::DescriptorType::STORAGE_BUFFER,
+        1,
+        false
+    ));
+    assert!(!is_set1_binding(
+        OCCUPANCY_BINDING,
+        vk::DescriptorType::STORAGE_BUFFER,
+        2,
+        true
+    ));
+}
+
 #[cfg(any(m2v_gpu, m2v_cpu_icd))]
 mod on_device {
     use super::refusal;
@@ -220,7 +267,13 @@ mod on_device {
             let empty = vk::DescriptorSetLayoutCreateInfo::default();
             // SAFETY: the device is live, with the floor's features.
             unsafe { supported(raw, &empty, 0) }.unwrap_or_else(|error| panic!("{name}: {error}"));
-            with_arrays_layout(layout_counts(), |info| {
+            let occupancy = !device
+                .core()
+                .translator
+                .profile()
+                .descriptors()
+                .null_descriptor;
+            with_arrays_layout(layout_counts(), occupancy, |info| {
                 // SAFETY: the device is live, with the floor's features.
                 unsafe { supported(raw, info, 1) }
             })
@@ -274,7 +327,14 @@ mod on_device {
             let planes = core.translator.profile().second_planes();
             let inputs = !core.feedback_loop;
             let made = (buffers, planes, inputs);
-            let second = unsafe { Arrays::new(&core.device, &counters, made) }
+            let memory = unsafe {
+                core.instance
+                    .vk()
+                    .get_physical_device_memory_properties(core.physical)
+            };
+            let fallback = (!core.translator.profile().descriptors().null_descriptor)
+                .then_some((&memory, core.family));
+            let second = unsafe { Arrays::new(&core.device, &counters, made, fallback) }
                 .unwrap_or_else(|error| panic!("{name}: a second set 1: {error}"));
             let micros = start.elapsed().as_micros();
             assert_eq!(counters.gauges().device_samplers, 4, "{name}");
@@ -380,9 +440,10 @@ mod on_device {
             let mut grown = [(0i64, 0i64); 3];
             for run in grown.iter_mut() {
                 let before = memory_in_use(&instance, physical.raw());
-                // SAFETY: the device is live, with `nullDescriptor`, and the layout is its set 2's.
-                let (pool, _) = unsafe { make_plane_set(&core.device, layout) }
-                    .unwrap_or_else(|error| panic!("{name}: set 2: {error}"));
+                // SAFETY: the layout and default view belong to the live device.
+                let (pool, _) =
+                    unsafe { make_plane_set(&core.device, layout, core.arrays.null_sampled()) }
+                        .unwrap_or_else(|error| panic!("{name}: set 2: {error}"));
                 let after = memory_in_use(&instance, physical.raw());
                 // SAFETY: nothing used the set; destroying the pool frees it.
                 unsafe { core.device.destroy_descriptor_pool(pool, None) };

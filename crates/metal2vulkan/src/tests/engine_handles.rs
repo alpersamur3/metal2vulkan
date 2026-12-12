@@ -240,7 +240,7 @@ fn selected_samplers_switch_per_combination() {
     assert_eq!(uses(&a, "sampler.sample.switch"), 2);
     assert_eq!(count(&a, OP_SWITCH), 1 + 1 + 2);
     // Every slot is its element of a set-1 array: the stage's descriptors are the sampled class's
-    // image array and the sampler array.
+    // image array, the sampler array and the occupancy buffer on this profile.
     let kinds: Vec<ResourceKind> = (a.interface.descriptors.iter())
         .map(|d| d.slot.kind)
         .collect();
@@ -249,7 +249,8 @@ fn selected_samplers_switch_per_combination() {
             kinds.as_slice(),
             [
                 ResourceKind::Heap(HandleClass::Image(_)),
-                ResourceKind::Heap(HandleClass::Sampler { .. })
+                ResourceKind::Heap(HandleClass::Sampler { .. }),
+                ResourceKind::Heap(HandleClass::Occupancy)
             ]
         ),
         "{:?}",
@@ -1272,6 +1273,7 @@ fn one_heap(a: &FunctionArtifact) -> Vec<(u32, u32)> {
                 (vk::DescriptorType::SAMPLER, _) => 2,
                 (vk::DescriptorType::UNIFORM_TEXEL_BUFFER, _) => 5,
                 (vk::DescriptorType::STORAGE_TEXEL_BUFFER, _) => 6,
+                (vk::DescriptorType::STORAGE_BUFFER, HandleClass::Occupancy) => 7,
                 (ty, _) => panic!("a heap class of descriptor type {ty:?}"),
             };
             Some((1, binding))
@@ -1667,7 +1669,11 @@ fn an_argument_buffer_depth_texture_reads_through_the_float_class() {
                 assert_eq!(lookups(&a, "access.handle.lookup"), 2, "{stem}");
                 assert_eq!(uses(&a, heap_read(&p)), 1, "{stem}");
                 assert_eq!(uses(&a, "texture.write.heap"), 1, "{stem}");
-                assert_eq!(bindings_of(&t, is_heap).len(), 2, "{stem}");
+                assert_eq!(
+                    bindings_of(&t, is_heap).len(),
+                    2 + usize::from(!p.fields().descriptors.null_descriptor),
+                    "{stem}"
+                );
                 let classes: Vec<_> = a
                     .interface
                     .descriptors

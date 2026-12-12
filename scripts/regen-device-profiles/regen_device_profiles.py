@@ -103,8 +103,6 @@ REQUIRED_FEATURES_BLOCK = "m2v_required_features"
 RUNTIME_FLOOR = {
     "extensions": {
         "VK_KHR_swapchain": 1,
-        "VK_EXT_robustness2": 1,
-        "VK_EXT_calibrated_timestamps": 1,
         "VK_EXT_line_rasterization": 1,
     },
     "features": {
@@ -142,7 +140,6 @@ RUNTIME_FLOOR = {
             "shaderDemoteToHelperInvocation", "shaderTerminateInvocation",
             "shaderZeroInitializeWorkgroupMemory", "synchronization2", "dynamicRendering",
             "pipelineCreationCacheControl", "maintenance4")},
-        "VkPhysicalDeviceRobustness2FeaturesEXT": {"nullDescriptor": True},
         "VkPhysicalDeviceLineRasterizationFeaturesEXT": {"bresenhamLines": True},
     },
     "properties": {
@@ -162,8 +159,8 @@ RUNTIME_FLOOR = {
             "maxDescriptorSetUpdateAfterBindStorageImages": 196608,
             "maxPerStageDescriptorUpdateAfterBindSamplers": 24000,
             "maxDescriptorSetUpdateAfterBindSamplers": 24000,
-            "maxPerStageUpdateAfterBindResources": 393224,
-            "maxUpdateAfterBindDescriptorsInAllPools": 417216,
+            "maxPerStageUpdateAfterBindResources": 393225,
+            "maxUpdateAfterBindDescriptorsInAllPools": 417217,
         },
     },
 }

@@ -1,7 +1,10 @@
 //! Emission of the sampling strategies.
 
 use crate::lower::emit::EmitCx;
-use crate::lower::texture::{heap_element, held_texel, live_or_zero, with_word};
+use crate::lower::texture::{
+    heap_element, heap_element_index, held_texel, identity_id, live_or_zero, occupancy_live,
+    with_word, zero_of_demote,
+};
 use crate::spirv::builder::constructs::{ArmEnd, ArmFn, Merged};
 use crate::spirv::builder::ops::image::ArmedOffset;
 use crate::spirv::builder::FunctionBuilder;
@@ -9,7 +12,7 @@ use crate::spirv::error::{BResult, BuildError, OperandRule};
 use crate::spirv::ids::{TypeId, Value as SValue};
 use crate::spirv::ir::{
     BinOp, ConstBits, Constant, Contraction, ConvOp, DerivOp, GlslOp, ImageOperands, ImageQuery,
-    MemAccess, Type as SType, UnOp,
+    MemAccess, QuadDirection, Type as SType, UnOp,
 };
 
 use crate::air::ir::ValueId;
@@ -591,7 +594,7 @@ pub(super) fn sampled_image(
     fb: &mut FunctionBuilder<'_>,
     source: Source,
 ) -> BResult<(SValue, CombinedImage, Option<SValue>)> {
-    let (parts, image, live) = sampled_parts(cx, fb, source)?;
+    let (parts, image, live) = sampled_parts(cx, fb, source, None)?;
     Ok((fb.sampled_image(parts.img, parts.sampler)?, image, live))
 }
 
@@ -608,6 +611,7 @@ pub(super) fn sampled_parts(
     cx: &mut EmitCx<'_>,
     fb: &mut FunctionBuilder<'_>,
     source: Source,
+    index: Option<SValue>,
 ) -> BResult<(Parts, CombinedImage, Option<SValue>)> {
     match source {
         Source::Combined(key) => {
@@ -621,7 +625,7 @@ pub(super) fn sampled_parts(
             let Some(use_) = cx.plan.families.sampler.heap_identity.get(&key).copied() else {
                 return Err(cx.fail(format!("heap sampler {key:?} has no identity use")));
             };
-            let element = heap_element(cx, fb, key.group, handle)?;
+            let element = heap_element(cx, fb, key.group, handle, index)?;
             let sampler = identity_sampler(cx, fb, key.sampler, use_)?;
             let image = CombinedImage {
                 plane: super::plane_of(element.decl.dim),
@@ -642,7 +646,7 @@ pub(super) fn sampled_parts(
             let Some(g) = cx.decl.families.sampler.heap_samplers.get(&key).copied() else {
                 return Err(cx.fail(format!("argument sampler array {key:?} is not declared")));
             };
-            let element = heap_element(cx, fb, key.group, handle)?;
+            let element = heap_element(cx, fb, key.group, handle, index)?;
             // The element of the sampler handle's table entry; a missed or null handle is the null
             // entry's element 0, the neutral sampler.
             let index = heap_sampler_field(cx, fb, sampler, EntryField::Element)?;
@@ -679,7 +683,7 @@ pub(super) fn sampled_parts(
             let Some(g) = cx.decl.families.sampler.identity.get(&use_).copied() else {
                 return Err(cx.fail(format!("the sampler array of {use_:?} is not declared")));
             };
-            let element = heap_element(cx, fb, key.group, handle)?;
+            let element = heap_element(cx, fb, key.group, handle, index)?;
             let index = identity_element(cx, fb, sampler, key, use_)?;
             let base = fb.module().global_value(g)?;
             let p = fb.access_chain_non_uniform(base, index)?;
@@ -788,14 +792,124 @@ pub fn sampling_value(
     Ok(value)
 }
 
-/// [`sampling_value`] of a sampling `s`, before a constexpr sampler array's null select.
-pub(super) fn sampled_value(
+/// The sampled index and its occupancy bit in set 1 binding 7,
+/// `None` on devices with native `nullDescriptor`.
+fn source_occupancy(
     cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    source: Source,
+) -> BResult<Option<(SValue, SValue)>> {
+    if cx.decl.families.texture.occupancy.is_none() {
+        return Ok(None);
+    }
+    let element = match source {
+        Source::Combined(key) => identity_id(cx, fb, key.texture)?.0,
+        Source::Heap { handle, .. }
+        | Source::HeapSampler { handle, .. }
+        | Source::HeapArray { handle, .. } => {
+            let h = cx.operand(fb, handle)?;
+            heap_element_index(cx, fb, h)?
+        }
+    };
+    let live = occupancy_live(
+        cx,
+        fb,
+        crate::pipeline::OCCUPANCY_SAMPLED_WORD_BASE,
+        element,
+    )?;
+    Ok(live.map(|live| (element, live)))
+}
+
+/// OpImageQueryLod needs the coordinates of the entire quad. Fill missing lanes with a
+/// live image of the same type, first across each row and then between rows. Index zero
+/// is reserved, so the resulting guard skips exactly the quads with no live image.
+fn quad_lod_index(
+    fb: &mut FunctionBuilder<'_>,
+    element: SValue,
+    live: SValue,
+) -> BResult<(SValue, SValue)> {
+    let zero = fb.u32_const(0)?;
+    let zero = fb.module().const_value(zero)?;
+    let mut index = fb.select(live, element, zero)?;
+    let mut any = live;
+    for dir in [QuadDirection::Horizontal, QuadDirection::Vertical] {
+        let other = fb.group_quad_swap(index, dir)?;
+        index = fb.select(any, index, other)?;
+        any = fb.binary(BinOp::INotEqual, index, zero)?;
+    }
+    Ok((any, index))
+}
+
+/// [`sampling_value`] of a sampling `s`, before a constexpr sampler array's null select.
+pub(super) fn sampled_value<'c>(
+    cx: &mut EmitCx<'c>,
     fb: &mut FunctionBuilder<'_>,
     s: &Sampling,
     grads: Option<(SValue, SValue)>,
 ) -> BResult<SValue> {
-    let (parts, image, live) = sampled_parts(cx, fb, s.source)?;
+    if let Some((element, live)) = source_occupancy(cx, fb, s.source)? {
+        let heap = !matches!(s.source, Source::Combined(_));
+        let quad_lod = heap && matches!(s.op, SampleOp::Lod { .. });
+        let (guard, index) = if quad_lod {
+            quad_lod_index(fb, element, live)?
+        } else {
+            (live, element)
+        };
+        // For a heap handle whose occupancy condition may be non-uniform across a fragment quad,
+        // hoist implicit derivatives before branching so the sample inside the live arm uses
+        // explicit gradients.
+        let mut owned = None;
+        let mut grads = grads;
+        if heap && grads.is_none() && cx.plan.stage == crate::pipeline::sym::Stage::Fragment {
+            if let SampleOp::Sample {
+                lod: Lod::Implicit { bias, .. },
+                dref,
+                min_lod,
+                offset,
+            } = &s.op
+            {
+                let h = Hoist {
+                    coord: s.coord,
+                    lanes: s.lanes,
+                    bias: *bias,
+                };
+                grads = Some(hoisted_gradients(cx, fb, &h)?);
+                let mut cloned = s.clone();
+                cloned.op = SampleOp::Sample {
+                    lod: Lod::Hoisted,
+                    dref: *dref,
+                    min_lod: *min_lod,
+                    offset: offset.clone(),
+                };
+                owned = Some(cloned);
+            }
+        }
+        let s_ref: &Sampling = owned.as_ref().unwrap_or(s);
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let v = sampled_value_live(cx, fb, s_ref, grads, Some(index))?;
+            Ok(ArmEnd::FallThrough(vec![v]))
+        });
+        let zero: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let z = zero_of_demote(cx, fb, &s_ref.result)?;
+            Ok(ArmEnd::FallThrough(vec![z]))
+        });
+        let Merged(merged) = fb.if_(cx, guard, then, Some(zero))?;
+        return match merged[..] {
+            [v] => live_or_zero(fb, quad_lod.then_some(live), v),
+            _ => Err(cx.fail("a guarded sampling without its merged value")),
+        };
+    }
+    sampled_value_live(cx, fb, s, grads, None)
+}
+
+fn sampled_value_live(
+    cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    s: &Sampling,
+    grads: Option<(SValue, SValue)>,
+    index: Option<SValue>,
+) -> BResult<SValue> {
+    let (parts, image, live) = sampled_parts(cx, fb, s.source, index)?;
     let si = fb.sampled_image(parts.img, parts.sampler)?;
     if let SampleOp::QueryLevel { min } = &s.op {
         let x = query_level(cx, fb, si, *min)?;

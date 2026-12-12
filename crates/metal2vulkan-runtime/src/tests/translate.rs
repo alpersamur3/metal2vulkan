@@ -2828,8 +2828,9 @@ attributes #1 = { convergent nounwind willreturn }
             pipeline: &metal2vulkan::pipeline::ComputePipeline,
             imageblock: Option<bool>,
             window: u32,
+            occupancy: bool,
         ) -> Result<ModuleAnswers, crate::KernelInputKind> {
-            let interface = crate::pipeline::interface(pipeline, None, window)?;
+            let interface = crate::pipeline::interface(pipeline, None, window, occupancy)?;
             let mut notes = pipeline.stage.precision_notes.clone();
             notes.sort_unstable();
             notes.dedup();
@@ -2999,8 +3000,18 @@ attributes #1 = { convergent nounwind willreturn }
                             continue;
                         }
                     };
+                    let occupancy = !translator
+                        .profile()
+                        .enabled()
+                        .features
+                        .contains(&metal2vulkan::device::VkFeature::NullDescriptor);
                     let of = |(pipeline, imageblock): &(ComputePipeline, Option<bool>)| {
-                        ModuleAnswers::of(pipeline, *imageblock, translator.profile().push_window())
+                        ModuleAnswers::of(
+                            pipeline,
+                            *imageblock,
+                            translator.profile().push_window(),
+                            occupancy,
+                        )
                     };
                     match (of(&plain), of(&variant)) {
                         (Ok(plain), Ok(mut variant)) => {

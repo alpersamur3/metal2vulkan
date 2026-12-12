@@ -500,6 +500,28 @@ pub(crate) fn held(
     let shift = ku(fb, matrix_shift)?;
     let matrix = fb.binary(BinOp::ShiftRightLogical, bits, shift)?;
     let matrix = fb.binary(BinOp::BitwiseAnd, matrix, three)?;
+    let (test, alpha) = if cx.decl.families.texture.occupancy.is_some() {
+        let element = match bound {
+            Bound::Slot(index) => super::emit::identity_id(cx, fb, index)?.0,
+            Bound::Handle(handle) => {
+                let h = cx.operand(fb, handle)?;
+                super::emit::heap_element_index(cx, fb, h)?
+            }
+        };
+        let live = super::emit::occupancy_live(
+            cx,
+            fb,
+            crate::pipeline::OCCUPANCY_SECOND_PLANE_WORD_BASE,
+            element,
+        )?
+        .expect("occupancy checked above");
+        (
+            fb.binary(BinOp::LogicalAnd, test, live)?,
+            fb.binary(BinOp::LogicalAnd, alpha, live)?,
+        )
+    } else {
+        (test, alpha)
+    };
     Ok(Some(Held {
         test,
         full,

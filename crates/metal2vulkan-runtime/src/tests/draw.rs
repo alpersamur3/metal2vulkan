@@ -2681,19 +2681,183 @@ pub(crate) mod on_device {
                 TextureUsage::RENDER_TARGET,
             );
             let queue = device.new_command_queue(4).expect("a queue");
-            let command_buffer = queue.command_buffer().expect("a command buffer");
-            let mut encoder = (command_buffer.render_command_encoder(&pass(&color, None)))
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
-            let draw = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
-            draw(encoder.set_render_pipeline_state(&state));
-            draw(encoder.set_vertex_buffer(Some(&positions), 0, 0));
-            draw(encoder.set_vertex_buffer(Some(&colors), 0, 1));
-            draw(encoder.set_fragment_texture(Some(&source), 0));
-            draw(encoder.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
-            encoder.end_encoding();
-            run(name, &command_buffer);
-            assert_eq!(read(&color, 8), bytes, "{name}: each pixel its own texel");
+            let other = target(
+                &device,
+                PixelFormat::RGBA16Float,
+                TextureUsage::RENDER_TARGET,
+            );
+            let submit = |texture: &Texture, output: &Texture| -> Result<CommandBuffer, Error> {
+                let cb = queue.command_buffer()?;
+                let mut encoder = cb.render_command_encoder(&pass(output, None))?;
+                encoder.set_render_pipeline_state(&state)?;
+                encoder.set_vertex_buffer(Some(&positions), 0, 0)?;
+                encoder.set_vertex_buffer(Some(&colors), 0, 1)?;
+                encoder.set_fragment_texture(Some(texture), 0)?;
+                encoder.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0)?;
+                encoder.end_encoding();
+                cb.commit()?;
+                cb.wait_until_scheduled()?;
+                Ok(cb)
+            };
+            // Hold execution on the GPU. A Metal event wait holds the submission on the host.
+            let core = device.core();
+            let gate = crate::event::timeline(&core.device).expect("a timeline semaphore");
+            core.work.hold_next(gate, 1);
+            let first = submit(&source, &color).expect("the first draw was submitted");
+            // Submit the changed occupancy word while the draw reading slot 4096 is pending.
+            let second = source
+                .new_texture_view(
+                    PixelFormat::RGBA16Float,
+                    TextureType::Type2D,
+                    0..1,
+                    0..1,
+                    Some(4097),
+                )
+                .and_then(|view| submit(&view, &other).map(|cb| (view, cb)));
+            let signal = ash::vk::SemaphoreSignalInfo::default()
+                .semaphore(gate)
+                .value(1);
+            // SAFETY: only this test signals the timeline, from zero to one.
+            unsafe { core.device.signal_semaphore(&signal) }.expect("release the draw");
+            let (_neighbor, second) = second.expect("the adjacent view was submitted");
+            finished(name, &first);
+            finished(name, &second);
+            // SAFETY: the submission that waited on the semaphore has finished.
+            unsafe { core.device.destroy_semaphore(gate, None) };
+            assert_eq!(first.error(), None, "{name}");
+            assert_eq!(second.error(), None, "{name}");
+            assert_eq!(read(&color, 8), bytes, "{name}: original slot");
+            assert_eq!(read(&other, 8), bytes, "{name}: adjacent slot");
             println!("{name}: a constexpr sampler at index {CONSTEXPR} sampled each texel");
+        });
+    }
+
+    // One live lane per alternate quad. The others name an unowned texture index.
+    const MIXED_LOD: &str = r#"target triple = "air64-apple-macosx15.0.0"
+define <4 x float> @mixed_lod(<4 x float> %pos, ptr addrspace(2) %ab, ptr addrspace(2) %s) {
+  %x = extractelement <4 x float> %pos, i64 0
+  %y = extractelement <4 x float> %pos, i64 1
+  %i = fptoui float %x to i32
+  %j = fptoui float %y to i32
+  %col = and i32 %i, 3
+  %row = and i32 %j, 1
+  %k = or i32 %col, %row
+  %pt = getelementptr inbounds ptr addrspace(1), ptr addrspace(2) %ab, i32 %k
+  %t = load ptr addrspace(1), ptr addrspace(2) %pt, align 8
+  %c = shufflevector <4 x float> %pos, <4 x float> poison, <2 x i32> <i32 0, i32 1>
+  %l = call float @air.calculate_clamped_lod_texture_2d(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> %c, i32 0)
+  %u = call float @air.calculate_unclamped_lod_texture_2d(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x float> %c, i32 0)
+  %v = insertelement <4 x float> zeroinitializer, float %l, i64 0
+  %w = insertelement <4 x float> %v, float %u, i64 1
+  %r = insertelement <4 x float> %w, float 1.0, i64 3
+  ret <4 x float> %r
+}
+declare float @air.calculate_clamped_lod_texture_2d(ptr addrspace(1), ptr addrspace(2), <2 x float>, i32)
+declare float @air.calculate_unclamped_lod_texture_2d(ptr addrspace(1), ptr addrspace(2), <2 x float>, i32)
+!air.fragment = !{!0}
+!air.version = !{!7}
+!air.language_version = !{!8}
+!0 = !{ptr @mixed_lod, !1, !3}
+!1 = !{!2}
+!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
+!3 = !{!4, !5, !6}
+!4 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"pos"}
+!5 = !{i32 1, !"air.indirect_buffer", !"air.buffer_size", i32 32, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 2, !"air.struct_type_info", !17, !"air.arg_type_size", i32 32, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Textures", !"air.arg_name", !"ab"}
+!6 = !{i32 2, !"air.sampler", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s"}
+!7 = !{i32 2, i32 8, i32 0}
+!8 = !{!"Metal", i32 4, i32 0, i32 0}
+!17 = !{i32 0, i32 32, i32 0, !"array<texture2d<float, sample>, 4>", !"t", !"air.indirect_argument", !18}
+!18 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 4, !"air.sample", !"air.arg_type_name", !"array<texture2d<float, sample>, 4>", !"air.arg_name", !"t"}
+"#;
+
+    #[test]
+    fn mixed_heap_lod_preserves_live_derivatives() {
+        let Some(examples) = examples() else {
+            return;
+        };
+        let bitcode = match llvm_assemble_text(MIXED_LOD) {
+            Ok(bitcode) => bitcode,
+            Err(AssembleError::Missing(why)) => {
+                eprintln!("SKIPPED: {why}");
+                return;
+            }
+            Err(error) => panic!("the fragment: {error:?}"),
+        };
+        let library = Library::from_air(&bitcode).expect("the library");
+        let mut d = RenderPipelineDescriptor::new(StageSource::Function(FunctionDescriptor::new(
+            examples.function("colored_vertex").expect("the vertex"),
+        )));
+        d.fragment = Some(StageSource::Function(FunctionDescriptor::new(
+            library.function("mixed_lod").expect("the fragment"),
+        )));
+        d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA32Float));
+        each_device("mixed_lod", |name, _, device| {
+            let state = state(name, &device, &d);
+            device
+                .grant_indices(IndexClass::Texture, 1, 2)
+                .expect("textures");
+            device
+                .grant_indices(IndexClass::Sampler, 1, 1)
+                .expect("sampler");
+            let mut td = TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, 8, 8);
+            td.mipmap_level_count = 4;
+            td.usage = TextureUsage::SHADER_READ;
+            let texture = device.new_texture(&td, Some(1)).expect("texture");
+            let mut sd = crate::SamplerDescriptor::new();
+            sd.mip_filter = crate::SamplerMipFilter::Nearest;
+            sd.lod_max_clamp = 2.0;
+            let sampler = device.new_sampler_state(&sd, 1).expect("sampler");
+            let id = texture.gpu_resource_id();
+            let never = 2 | u64::from(id.word) << 32;
+            let ids: Vec<u8> = [id.to_bits(), never, never, never]
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect();
+            let mut buffers = Buffers::new(&device);
+            let ab = buffers.of(&device, &ids);
+            let (positions, colors) = vertices(&device, &mut buffers);
+            let color = target(
+                &device,
+                PixelFormat::RGBA32Float,
+                TextureUsage::RENDER_TARGET,
+            );
+            let queue = device.new_command_queue(4).expect("a queue");
+            let cb = queue.command_buffer().expect("a command buffer");
+            let mut e = cb
+                .render_command_encoder(&pass(&color, None))
+                .expect("encoder");
+            let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
+            ok(e.set_render_pipeline_state(&state));
+            ok(e.set_vertex_buffer(Some(&positions), 0, 0));
+            ok(e.set_vertex_buffer(Some(&colors), 0, 1));
+            ok(e.set_fragment_buffer(Some(&ab), 0, 1));
+            ok(e.set_fragment_sampler_state(Some(&sampler), 0));
+            ok(e.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
+            e.end_encoding();
+            run(name, &cb);
+            let native = device
+                .core()
+                .translator
+                .profile()
+                .descriptors()
+                .null_descriptor;
+            for (i, pixel) in read(&color, 16).chunks_exact(16).enumerate() {
+                let (x, y) = (i % SIDE as usize, i / SIDE as usize);
+                let channel =
+                    |n: usize| f32::from_le_bytes(pixel[n * 4..][..4].try_into().unwrap());
+                assert_eq!(channel(3), 1.0, "{name}: ({x}, {y})");
+                if x % 4 == 0 && y % 2 == 0 {
+                    // One normalized unit spans eight texels. The sampler clamps level 3 to 2.
+                    assert_eq!(channel(0), 2.0, "{name}: ({x}, {y})");
+                    assert!(
+                        (channel(1) - 3.0).abs() < 0.1,
+                        "{name}: ({x}, {y}) LOD {}",
+                        channel(1)
+                    );
+                } else if !native {
+                    assert_eq!([channel(0), channel(1)], [0.0; 2], "{name}: ({x}, {y})");
+                }
+            }
         });
     }
 

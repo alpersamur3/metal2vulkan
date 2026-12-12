@@ -29,6 +29,11 @@ fn fixture() -> Option<Vec<u8>> {
 fn heap(a: &FunctionArtifact) -> Vec<(HandleClass, vk::DescriptorType)> {
     (a.interface.descriptors.iter())
         .filter_map(|d| match d.slot.kind {
+            ResourceKind::Heap(HandleClass::Occupancy)
+                if d.ty == vk::DescriptorType::STORAGE_BUFFER =>
+            {
+                None
+            }
             ResourceKind::Heap(class) => Some((class, d.ty)),
             _ => None,
         })

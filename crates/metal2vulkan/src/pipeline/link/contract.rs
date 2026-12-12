@@ -164,7 +164,10 @@ fn descriptor(
     // A descriptor array's elements share one binding (count = its length). A runtime descriptor
     // array is exactly a set-1 heap array, whose count link sets from the profile: its contract
     // count is 0.
-    let heap = matches!(slot.kind, ResourceKind::Heap(_));
+    let heap = matches!(
+        slot.kind,
+        ResourceKind::Heap(class) if class != crate::pipeline::sym::HandleClass::Occupancy
+    );
     let (elem, count) = match types.get(ty)? {
         Type::Array {
             elem,

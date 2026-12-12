@@ -505,14 +505,19 @@ fn a_runtime_sampler_is_the_set_1_element_its_resource_id_names() {
                 (s.set, b)
             })
             .collect();
-        assert_eq!(sets, [(0, vec![]), (1, identity_arrays())], "{stem}");
+        assert_eq!(sets, [(0, vec![]), (1, identity_arrays(p))], "{stem}");
         let mut used: Vec<u32> = (linked.table.bindings.values())
             .filter(|(set, _)| *set == 1)
             .map(|(_, binding)| *binding)
             .collect();
         used.sort();
-        // The sampled source, the written destination, and the plain sampler.
-        assert_eq!(used, [0, 1, 2], "{stem}");
+        // The sampled source, the written destination, the plain sampler, and occupancy when
+        // native `nullDescriptor` is absent.
+        let mut want_used = vec![0, 1, 2];
+        if !p.fields().descriptors.null_descriptor {
+            want_used.push(crate::pipeline::OCCUPANCY_BINDING);
+        }
+        assert_eq!(used, want_used, "{stem}");
     }
 }
 
@@ -547,7 +552,11 @@ fn a_texture_buffer_is_the_texel_buffer_element_its_resource_id_names() {
                 .collect();
             used.sort();
             used.dedup();
-            assert_eq!(used, bindings, "{stem} {entry}");
+            let mut want_bindings = bindings.clone();
+            if !p.fields().descriptors.null_descriptor {
+                want_bindings.push(crate::pipeline::OCCUPANCY_BINDING);
+            }
+            assert_eq!(used, want_bindings, "{stem} {entry}");
         }
     }
 }
@@ -718,7 +727,11 @@ fn a_constexpr_sampler_is_the_set_1_element_its_pushed_index_names() {
                 .map(|(_, binding)| *binding)
                 .collect();
             used.sort();
-            assert_eq!(used, [0, 1, 2], "{stem}");
+            let mut want_used = vec![0, 1, 2];
+            if !p.fields().descriptors.null_descriptor {
+                want_used.push(crate::pipeline::OCCUPANCY_BINDING);
+            }
+            assert_eq!(used, want_used, "{stem}");
         }
     }
 }
@@ -1067,8 +1080,8 @@ fn a_storage_slot_written_at_a_run_time_level_is_an_element_of_its_run() {
 }
 
 /// Set 1's fixed arrays under the identity domains: binding, descriptor type and count.
-fn identity_arrays() -> Vec<(u32, vk::DescriptorType, u32)> {
-    vec![
+fn identity_arrays(p: &DeviceProfile) -> Vec<(u32, vk::DescriptorType, u32)> {
+    let mut arrays = vec![
         (0, vk::DescriptorType::SAMPLED_IMAGE, 65_536),
         (1, vk::DescriptorType::STORAGE_IMAGE, 65_536),
         (2, vk::DescriptorType::SAMPLER, 4_000),
@@ -1076,7 +1089,15 @@ fn identity_arrays() -> Vec<(u32, vk::DescriptorType, u32)> {
         (4, vk::DescriptorType::SAMPLER, 4_000),
         (5, vk::DescriptorType::UNIFORM_TEXEL_BUFFER, 65_536),
         (6, vk::DescriptorType::STORAGE_TEXEL_BUFFER, 65_536),
-    ]
+    ];
+    if !p.fields().descriptors.null_descriptor {
+        arrays.push((
+            crate::pipeline::OCCUPANCY_BINDING,
+            vk::DescriptorType::STORAGE_BUFFER,
+            1,
+        ));
+    }
+    arrays
 }
 
 /// `bcu_formats`' texture slots: ten 2D textures, the last two sampled with `half` results.
@@ -1325,14 +1346,18 @@ fn an_argument_buffer_textures_sample_takes_its_sampler_from_the_identity_arrays
                     (s.set, b)
                 })
                 .collect();
-            assert_eq!(sets, [(0, vec![]), (1, identity_arrays())], "{what}");
+            assert_eq!(sets, [(0, vec![]), (1, identity_arrays(&p))], "{what}");
             let mut used: Vec<u32> = (linked.table.bindings.values())
                 .filter(|(set, _)| *set == 1)
                 .map(|(_, binding)| *binding)
                 .collect();
             used.sort();
             used.dedup();
-            assert_eq!(used, bindings, "{what}");
+            let mut want_bindings = bindings.to_vec();
+            if !p.fields().descriptors.null_descriptor {
+                want_bindings.push(crate::pipeline::OCCUPANCY_BINDING);
+            }
+            assert_eq!(used, want_bindings, "{what}");
         }
     }
 }
@@ -1614,14 +1639,18 @@ fn an_argument_buffers_sampler_samples_through_the_identity_arrays_by_its_resour
                     (s.set, b)
                 })
                 .collect();
-            assert_eq!(sets, [(0, vec![]), (1, identity_arrays())], "{what}");
+            assert_eq!(sets, [(0, vec![]), (1, identity_arrays(&p))], "{what}");
             let mut used: Vec<u32> = (linked.table.bindings.values())
                 .filter(|(set, _)| *set == 1)
                 .map(|(_, binding)| *binding)
                 .collect();
             used.sort();
             used.dedup();
-            assert_eq!(used, bindings, "{what}");
+            let mut want_bindings = bindings.to_vec();
+            if !p.fields().descriptors.null_descriptor {
+                want_bindings.push(crate::pipeline::OCCUPANCY_BINDING);
+            }
+            assert_eq!(used, want_bindings, "{what}");
         }
     }
 }
@@ -1982,7 +2011,7 @@ fn textures_at_their_resource_ids(ab: bool) {
                 (s.set, b)
             })
             .collect();
-        let arrays: Vec<_> = (identity_arrays().into_iter())
+        let arrays: Vec<_> = (identity_arrays(p).into_iter())
             .map(|(binding, ty, count)| (binding, ty, count, BindingSource::IdentityArray))
             .collect();
         assert_eq!(sets, [(0, vec![]), (1, arrays)], "{stem}");
@@ -4678,4 +4707,302 @@ fn a_storage_choice_the_identity_arrays_hold_no_element_of_is_refused_naming_the
         compiled > 0 && swizzled > 0 && declared > 0,
         "compiled {compiled}, swizzled {swizzled}, declared {declared}: a case of each"
     );
+}
+
+/// Without `VK_EXT_robustness2::nullDescriptor`, set 1 carries an occupancy bitset at binding 7
+/// (`HandleClass::Occupancy`), and shader guards around image reads, queries, writes and atomics
+/// enforce Metal's nil/unowned/freed resource contract even when real 1x1 stand-in descriptors
+/// occupy unowned array elements:
+/// - nil (index 0), unowned non-zero indices, and freed (previously owned, bit cleared) indices
+///   return 0 for size queries (not 1 from the 1x1 stand-in) and 0 for reads/atomics (not the
+///   stand-in's texels), and discard writes/atomics without mutating the stand-in image;
+/// - owned indices (bit set) read, query, write and atomically update normally;
+/// - on a device with native `nullDescriptor` (`lavapipe`), binding 7 is omitted completely.
+#[test]
+fn occupancy_guards_nil_unowned_and_freed_slots_without_null_descriptor() {
+    use crate::pipeline::{
+        OCCUPANCY_BINDING, OCCUPANCY_SAMPLED_WORD_BASE, OCCUPANCY_STORAGE_WORD_BASE,
+        OCCUPANCY_WORDS,
+    };
+    let (Some(tex_bc), Some(ta_bc)) = (
+        assemble_text("tex_occ", &texture_kernel(false)),
+        assemble_text("ta_occ", ATOMIC_KERNEL),
+    ) else {
+        return;
+    };
+
+    // Native `nullDescriptor` profile omits binding 7 and `HandleClass::Occupancy`.
+    let native = profile("lavapipe").expect("lavapipe");
+    assert!(native.fields().descriptors.null_descriptor);
+    let (native_a, _, _) = compile_kept(&tex_bc, "tex", &native).expect("compile lavapipe");
+    let native_linked = link(&[&native_a], &LinkInputs::standalone(), &native).expect("link");
+    assert_eq!(native_linked.layout.sets[1].bindings.len(), 7);
+    assert!(
+        !native_linked
+            .table
+            .bindings
+            .keys()
+            .any(|s| s.kind == ResourceKind::Heap(HandleClass::Occupancy)),
+        "lavapipe must not bind occupancy"
+    );
+
+    // Profile without `nullDescriptor`: verify reads, queries, writes, and atomics.
+    let no_null = profile("moltenvk-m3").expect("moltenvk-m3");
+    assert!(!no_null.fields().descriptors.null_descriptor);
+
+    let occ_buf = |sampled_live: &[u32], storage_live: &[u32]| {
+        let mut words = vec![0u32; OCCUPANCY_WORDS as usize];
+        for &e in sampled_live {
+            words[(OCCUPANCY_SAMPLED_WORD_BASE + (e >> 5)) as usize] |= 1u32 << (e & 31);
+        }
+        for &e in storage_live {
+            words[(OCCUPANCY_STORAGE_WORD_BASE + (e >> 5)) as usize] |= 1u32 << (e & 31);
+        }
+        Buffer {
+            slot: Some(ResourceSlot {
+                stage: Stage::Kernel,
+                kind: ResourceKind::Heap(HandleClass::Occupancy),
+                index: 0,
+            }),
+            address: None,
+            bytes: words.into_iter().flat_map(u32::to_le_bytes).collect(),
+        }
+    };
+
+    // Part 1: read + write + get_width (`tex` kernel).
+    {
+        const L: [u32; 3] = [5, 2, 1];
+        let (a, plan, module) = compile_kept(&tex_bc, "tex", &no_null).expect("compile tex");
+        link_and_validate(&a, &no_null).expect("L3 tex");
+        let linked = link(&[&a], &LinkInputs::standalone(), &no_null).expect("link tex");
+        assert!(linked.layout.sets[1]
+            .bindings
+            .iter()
+            .any(|b| b.binding == OCCUPANCY_BINDING && b.ty == vk::DescriptorType::STORAGE_BUFFER));
+        let class = |binding: u32| {
+            *linked
+                .table
+                .bindings
+                .iter()
+                .find(|(_, b)| **b == (1, binding))
+                .expect("class")
+                .0
+        };
+        let (sampled, storage) = (class(0), class(1));
+        let rgba = vector_word(PixelFormat::RGBA32Float);
+        let sentinel = [0xdead_beef; 4];
+        let f = |v: f32| v.to_bits();
+        let src_texel = |x: u32, y: u32| [f(x as f32 + 1.0), f(y as f32 + 2.0), f(3.0), f(4.5)];
+
+        let run_tex = |src_idx: u32, dst_idx: u32, live_s: &[u32], live_w: &[u32]| {
+            let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
+            let ids = [resource_id(src_idx, rgba), resource_id(dst_idx, rgba), 0u64];
+            for field in &plan.push.fields {
+                let PushLoc::Push { offset } = field.loc else {
+                    panic!("spilled {field:?}");
+                };
+                let o = offset as usize;
+                match field.field {
+                    PushField::SlotGuestBase(s) => {
+                        let v = match (s.class, s.index) {
+                            (SlotClass::Buffer, 0) => slot_word(OUT),
+                            (SlotClass::Texture, i @ 0..=2) => ids[i as usize],
+                            _ => panic!("unexpected slot {s:?}"),
+                        };
+                        push[o..o + 8].copy_from_slice(&v.to_le_bytes());
+                    }
+                    PushField::DispatchRegion => {
+                        let region = region_bytes([0; 3], L, L).expect("packs");
+                        push[o..o + 32].copy_from_slice(&region);
+                    }
+                    PushField::SlotBounds(_) => {
+                        push[o..o + 8].copy_from_slice(&bounds_word(4 * 21, 0));
+                    }
+                    PushField::ZeroAddress => {
+                        push[o..o + 8].copy_from_slice(&ZERO_UNMAPPED.to_le_bytes());
+                    }
+                    other => panic!("unexpected field {other:?}"),
+                }
+            }
+            // Elements 0..=3: 0, 1, 2 are 1x1 stand-ins holding sentinel; 3 is a real 4x2 / 5x2 image.
+            let mut images = vec![
+                texture(sampled, 0, [1, 1], |_, _| sentinel, None),
+                texture(sampled, 1, [1, 1], |_, _| sentinel, None),
+                texture(sampled, 2, [1, 1], |_, _| sentinel, None),
+                texture(sampled, 3, [4, 2], src_texel, Some([0; 4])),
+                texture(storage, 0, [1, 1], |_, _| sentinel, None),
+                texture(storage, 1, [1, 1], |_, _| sentinel, None),
+                texture(storage, 2, [1, 1], |_, _| sentinel, None),
+                texture(storage, 3, [5, 2], |_, _| sentinel, None),
+            ];
+            let res = Resources {
+                buffers: vec![
+                    Buffer {
+                        slot: None,
+                        address: Some(OUT),
+                        bytes: vec![0xCC; 4 * 21],
+                    },
+                    occ_buf(live_s, live_w),
+                ],
+                push,
+                spec: local_size3(L),
+            };
+            let (got, out_images) = run_with_images(
+                &module,
+                &Config::default(),
+                res,
+                std::mem::take(&mut images),
+            )
+            .expect("run tex");
+            let words: Vec<u32> = got.buffers[0]
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            (words, out_images)
+        };
+
+        // Case A (nil: index 0, bit 0 = 0): width == 0 (not 1), read alpha == 0, write discarded.
+        let (words, out_images) = run_tex(0, 0, &[], &[]);
+        assert_eq!(words[0], 1 << 16, "nil width must be 0, not 1");
+        assert_eq!(words[1], 0, "nil read must return 0, not stand-in sentinel");
+        assert_eq!(
+            out_images[4].texels,
+            [sentinel],
+            "nil write must not touch stand-in"
+        );
+
+        // Case B (unowned non-zero: index 2, bit 2 = 0): width == 0, read == 0, write discarded.
+        let (words, out_images) = run_tex(2, 2, &[], &[]);
+        assert_eq!(words[0], 1 << 16, "unowned width must be 0, not 1");
+        assert_eq!(
+            words[1], 0,
+            "unowned read must return 0, not stand-in sentinel"
+        );
+        assert_eq!(
+            out_images[6].texels,
+            [sentinel],
+            "unowned write must not pollute stand-in"
+        );
+
+        // Case C1 (owned: index 3, bit 3 = 1): width == 4, read == 4.5, write updates element 3.
+        let (words, out_images) = run_tex(3, 3, &[3], &[3]);
+        assert_eq!(words[0], 4 | (1 << 16), "owned width must be 4");
+        assert_eq!(words[1], f(4.5), "owned read must return real alpha");
+        assert_eq!(
+            out_images[7].texels[0],
+            src_texel(0, 0),
+            "owned write must land"
+        );
+
+        // Case C2 (freed: stale index 3 with bit 3 cleared to 0): width == 0, read == 0, write discarded.
+        let (words, out_images) = run_tex(3, 3, &[], &[]);
+        assert_eq!(words[0], 1 << 16, "freed width must be 0");
+        assert_eq!(words[1], 0, "freed read must return 0");
+        assert!(
+            out_images[7].texels.iter().all(|t| *t == sentinel),
+            "freed write must be discarded"
+        );
+
+        // Case D (forged out-of-range index past array capacity): returns 0 without OOB buffer read.
+        let (words, out_images) = run_tex(200_000, 200_000, &[3], &[3]);
+        assert_eq!(words[0], 1 << 16, "out-of-range width must be 0");
+        assert_eq!(words[1], 0, "out-of-range read must return 0");
+        assert_eq!(out_images[4].texels, [sentinel]);
+        assert_eq!(out_images[7].texels[0], sentinel);
+    }
+
+    // Part 2: storage texture atomic (`ta` kernel).
+    {
+        const L: [u32; 3] = [4, 2, 1];
+        let (a, plan, module) = compile_kept(&ta_bc, "ta", &no_null).expect("compile ta");
+        link_and_validate(&a, &no_null).expect("L3 ta");
+        let linked = link(&[&a], &LinkInputs::standalone(), &no_null).expect("link ta");
+        let storage = *linked
+            .table
+            .bindings
+            .iter()
+            .find(|(_, b)| **b == (1, 1))
+            .expect("storage")
+            .0;
+        let r32u = vector_word(PixelFormat::R32Uint);
+        let sentinel = [0xdead_beef; 4];
+
+        let run_ta = |idx: u32, live_w: &[u32]| {
+            let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
+            for field in &plan.push.fields {
+                let PushLoc::Push { offset } = field.loc else {
+                    panic!("spilled {field:?}");
+                };
+                let o = offset as usize;
+                match field.field {
+                    PushField::SlotGuestBase(s) => {
+                        let v = match (s.class, s.index) {
+                            (SlotClass::Buffer, 0) => slot_word(OUT),
+                            (SlotClass::Texture, 0) => resource_id(idx, r32u),
+                            _ => panic!("unexpected slot {s:?}"),
+                        };
+                        push[o..o + 8].copy_from_slice(&v.to_le_bytes());
+                    }
+                    PushField::DispatchRegion => {
+                        let region = region_bytes([0; 3], L, L).expect("packs");
+                        push[o..o + 32].copy_from_slice(&region);
+                    }
+                    PushField::SlotBounds(_) => {
+                        push[o..o + 8].copy_from_slice(&bounds_word(4 * 8, 0));
+                    }
+                    PushField::ZeroAddress => {
+                        push[o..o + 8].copy_from_slice(&ZERO_UNMAPPED.to_le_bytes());
+                    }
+                    other => panic!("unexpected field {other:?}"),
+                }
+            }
+            let images = vec![
+                texture(storage, 0, [1, 1], |_, _| sentinel, None),
+                texture(storage, 1, [1, 1], |_, _| sentinel, None),
+                texture(storage, 2, [1, 1], |_, _| sentinel, None),
+                texture(storage, 3, [4, 2], |x, y| [10 + y * 4 + x, 0, 0, 1], None),
+            ];
+            let res = Resources {
+                buffers: vec![
+                    Buffer {
+                        slot: None,
+                        address: Some(OUT),
+                        bytes: vec![0xCC; 4 * 8],
+                    },
+                    occ_buf(&[], live_w),
+                ],
+                push,
+                spec: local_size3(L),
+            };
+            let (got, out_images) =
+                run_with_images(&module, &Config::default(), res, images).expect("run ta");
+            let words: Vec<u32> = got.buffers[0]
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            (words, out_images)
+        };
+
+        // Unowned index 2 (bit 2 = 0): atomic returns 0 and leaves stand-in untouched.
+        let (words, out_images) = run_ta(2, &[]);
+        assert_eq!(words, [0; 8], "unowned atomic must return 0");
+        assert_eq!(
+            out_images[2].texels,
+            [sentinel],
+            "unowned atomic must not mutate stand-in"
+        );
+
+        // Owned index 3 (bit 3 = 1): returns old value and increments by 5.
+        let (words, out_images) = run_ta(3, &[3]);
+        assert_eq!(words, [10, 11, 12, 13, 14, 15, 16, 17]);
+        assert_eq!(out_images[3].texels[0][0], 15);
+
+        // Freed index 3 (bit 3 = 0): returns 0 and leaves texels untouched.
+        let (words, out_images) = run_ta(3, &[]);
+        assert_eq!(words, [0; 8], "freed atomic must return 0");
+        assert_eq!(
+            out_images[3].texels[0][0], 10,
+            "freed atomic must not mutate texel"
+        );
+    }
 }

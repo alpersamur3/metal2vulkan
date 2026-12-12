@@ -386,7 +386,7 @@ fn image(
     let index = match *image {
         ImageRef::Slot(index) => index,
         ImageRef::Heap { group, handle } => {
-            let h = heap_element(cx, fb, group, handle)?;
+            let h = heap_element(cx, fb, group, handle, None)?;
             return Ok(Loaded {
                 decl: h.decl,
                 img: h.img,
@@ -652,28 +652,21 @@ pub(crate) fn heap_element(
     fb: &mut FunctionBuilder<'_>,
     group: u32,
     handle: ValueId,
+    index: Option<SValue>,
 ) -> BResult<HeapElement> {
     let h = cx.plan.families.texture.heap.get(&group);
-    let declared = h.and_then(|h| h.class.zip(h.decl));
-    let Some(declared) = declared else {
+    let Some((class, decl)) = h.and_then(|h| h.class.zip(h.decl)) else {
         return Err(cx.fail(format!("heap group {group} is not declared")));
     };
-    heap_element_of(cx, fb, declared, handle)
-}
-
-/// The element of heap handle `handle` in the array of heap class `class`, declared `decl`.
-fn heap_element_of(
-    cx: &mut EmitCx<'_>,
-    fb: &mut FunctionBuilder<'_>,
-    (class, decl): (crate::pipeline::sym::ImageHandleClass, ImageDecl),
-    handle: ValueId,
-) -> BResult<HeapElement> {
     let Some(g) = cx.decl.families.texture.heap.get(&class).copied() else {
         return Err(cx.fail(format!("heap class {class:?} is not declared")));
     };
     let base = fb.module().global_value(g)?;
     let h = cx.operand(fb, handle)?;
-    let element = heap_element_index(cx, fb, h)?;
+    let element = match index {
+        Some(index) => index,
+        None => heap_element_index(cx, fb, h)?,
+    };
     let flagged = match cx.plan.families.access.heap_alpha {
         true => Some(HeapFlags(h)),
         false => None,
@@ -699,6 +692,148 @@ pub(crate) fn live_or_zero(
     let z = fb.module().constant(Constant::Null { ty })?;
     let z = fb.module().const_value(z)?;
     fb.select(live, v, z)
+}
+
+/// The zero constant of lowered type `result`.
+pub(crate) fn zero_of_demote(
+    cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    result: &crate::spirv::ids::DemoteTy,
+) -> BResult<SValue> {
+    let Some(ty) = crate::lower::arith::spirv_type(fb.module(), result)? else {
+        return Err(cx.fail("a guarded texture result without a lowered type"));
+    };
+    let z = fb.module().constant(Constant::Null { ty })?;
+    fb.module().const_value(z)
+}
+
+/// Base `u32` word offset in the set-1 binding-7 occupancy bitset for an array declared as `decl`.
+pub(crate) fn occupancy_base_for(decl: &ImageDecl) -> u32 {
+    use crate::pipeline::{
+        OCCUPANCY_SAMPLED_WORD_BASE, OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
+        OCCUPANCY_STORAGE_WORD_BASE, OCCUPANCY_UNIFORM_TEXEL_WORD_BASE,
+    };
+    match (decl.dim, decl.usage) {
+        (Dim::Buffer, ImageUsage::Sampled) => OCCUPANCY_UNIFORM_TEXEL_WORD_BASE,
+        (Dim::Buffer, ImageUsage::Storage) => OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
+        (_, ImageUsage::Sampled) => OCCUPANCY_SAMPLED_WORD_BASE,
+        (_, ImageUsage::Storage) => OCCUPANCY_STORAGE_WORD_BASE,
+    }
+}
+
+/// Tests whether `element` in the array starting at `base_word` is currently live according to set
+/// 1's binding-7 occupancy bitset; `None` on devices with native `nullDescriptor`.
+pub(crate) fn occupancy_live(
+    cx: &EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    base_word: u32,
+    element: SValue,
+) -> BResult<Option<SValue>> {
+    let Some(view) = cx.decl.families.texture.occupancy else {
+        return Ok(None);
+    };
+    let cap = match base_word {
+        crate::pipeline::OCCUPANCY_SAMPLED_WORD_BASE
+        | crate::pipeline::OCCUPANCY_STORAGE_WORD_BASE => 131_072u32,
+        _ => 65_536u32,
+    };
+    let limit = u32s(fb, 1, cap)?;
+    let in_bounds = fb.binary(BinOp::ULessThan, element, limit)?;
+    let zero = u32s(fb, 1, 0)?;
+    let safe_element = fb.select(in_bounds, element, zero)?;
+    let five = u32s(fb, 1, 5)?;
+    let word_off = fb.binary(BinOp::ShiftRightLogical, safe_element, five)?;
+    let word_idx = if base_word == 0 {
+        word_off
+    } else {
+        let base = u32s(fb, 1, base_word)?;
+        fb.binary(BinOp::IAdd, base, word_off)?
+    };
+    let ptr = crate::memory::views::word_ptr(fb, view, word_idx)?;
+    let access = crate::lower::sync::memory_model::coherence(cx.plan).access(
+        fb,
+        MemAccess::default(),
+        false,
+    )?;
+    let word = fb.load(ptr, access)?;
+    let mask31 = u32s(fb, 1, 31)?;
+    let bit = fb.binary(BinOp::BitwiseAnd, safe_element, mask31)?;
+    let shifted = fb.binary(BinOp::ShiftRightLogical, word, bit)?;
+    let one = u32s(fb, 1, 1)?;
+    let flag = fb.binary(BinOp::BitwiseAnd, shifted, one)?;
+    let nonzero = fb.binary(BinOp::INotEqual, flag, zero)?;
+    Ok(Some(fb.binary(BinOp::LogicalAnd, in_bounds, nonzero)?))
+}
+
+/// Tests whether `image` (at `level` when level-viewed) names a live owned descriptor on devices
+/// without `nullDescriptor`; `None` when native `nullDescriptor` is enabled.
+pub(crate) fn image_ref_live(
+    cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    image: &ImageRef,
+    level: Option<ValueId>,
+    allow_in_place: bool,
+) -> BResult<Option<SValue>> {
+    if cx.decl.families.texture.occupancy.is_none() {
+        return Ok(None);
+    }
+    match *image {
+        ImageRef::Heap { group, handle } => {
+            let Some(decl) = cx
+                .plan
+                .families
+                .texture
+                .heap
+                .get(&group)
+                .and_then(|h| h.decl)
+            else {
+                return Err(cx.fail(format!("heap group {group} is not declared")));
+            };
+            let h = cx.operand(fb, handle)?;
+            let element = heap_element_index(cx, fb, h)?;
+            occupancy_live(cx, fb, occupancy_base_for(&decl), element)
+        }
+        ImageRef::Slot(index) => {
+            let slot = cx.plan.families.texture.slots.get(&index);
+            let (Some(decl), Some(at)) = (slot.and_then(|s| s.decl), slot.map(|s| s.slot)) else {
+                return Err(cx.fail(format!("texture slot {index} is not declared")));
+            };
+            if decl.level_views.is_some() {
+                use crate::pipeline::sym::PushField;
+                let count = cx.push_field(fb, PushField::TextureLevels(at))?;
+                let l = match level {
+                    Some(l) => cx.operand(fb, l)?,
+                    None => u32s(fb, 1, 0)?,
+                };
+                let first = cx.push_field(fb, PushField::TextureLevelBase(at))?;
+                let idx = if fb.const_scalar(l)? == Some(0) {
+                    first
+                } else {
+                    let one = u32s(fb, 1, 1)?;
+                    let some = fb.glsl(GlslOp::UMax, &[count, one])?;
+                    let top = fb.binary(BinOp::ISub, some, one)?;
+                    let clamped = fb.glsl(GlslOp::UMin, &[l, top])?;
+                    fb.binary(BinOp::IAdd, first, clamped)?
+                };
+                let occ =
+                    occupancy_live(cx, fb, crate::pipeline::OCCUPANCY_STORAGE_WORD_BASE, idx)?
+                        .expect("occupancy checked above");
+                return Ok(Some(occ));
+            }
+            let (element, _) = identity_id(cx, fb, index)?;
+            let occ = occupancy_live(cx, fb, occupancy_base_for(&decl), element)?
+                .expect("occupancy checked above");
+            if allow_in_place && cx.plan.families.texture.in_place.contains_key(&index) {
+                let word = in_place_word(cx, fb, index)?;
+                let bit = u32s(fb, 1, crate::pipeline::IN_PLACE)?;
+                let zero = u32s(fb, 1, 0)?;
+                let masked = fb.binary(BinOp::BitwiseAnd, word, bit)?;
+                let in_place = fb.binary(BinOp::INotEqual, masked, zero)?;
+                return Ok(Some(fb.binary(BinOp::LogicalOr, in_place, occ)?));
+            }
+            Ok(Some(occ))
+        }
+    }
 }
 
 /// The number of coordinate components of `decl`: its plane plus the array layer.
@@ -1443,7 +1578,24 @@ struct ReadTexel {
     live: Option<SValue>,
 }
 
-fn read(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, r: &Read) -> BResult<SValue> {
+fn read<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, r: &Read) -> BResult<SValue> {
+    if let Some(live) = image_ref_live(cx, fb, &r.image, r.level, true)? {
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let ReadTexel { texel, live } = read_texel(cx, fb, r)?;
+            let texel = live_or_zero(fb, live, texel)?;
+            let v = with_word(cx, fb, &r.result, texel, None)?;
+            Ok(ArmEnd::FallThrough(vec![v]))
+        });
+        let zero: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let z = zero_of_demote(cx, fb, &r.result)?;
+            Ok(ArmEnd::FallThrough(vec![z]))
+        });
+        let merged = fb.if_(cx, live, then, Some(zero))?.0;
+        return match merged[..] {
+            [v] => Ok(v),
+            _ => Err(cx.fail("a guarded read without its merged value")),
+        };
+    }
     let ReadTexel { texel, live } = read_texel(cx, fb, r)?;
     let texel = live_or_zero(fb, live, texel)?;
     // `{T, i8}`: the status word is 0, Metal's for a resident access.
@@ -1843,7 +1995,19 @@ fn read_texel<'c>(
     Ok(ReadTexel { texel, live })
 }
 
-fn write(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
+fn write<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
+    if let Some(live) = image_ref_live(cx, fb, &w.image, w.level, false)? {
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            write_live(cx, fb, w)?;
+            Ok(ArmEnd::FallThrough(Vec::new()))
+        });
+        fb.if_(cx, live, then, None)?;
+        return Ok(());
+    }
+    write_live(cx, fb, w)
+}
+
+fn write_live(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResult<()> {
     let Loaded {
         decl,
         img,
@@ -2030,6 +2194,23 @@ fn slice<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, s: &Slice) -> BR
 /// The cells of slice `s` this invocation writes ([`slice()`]): all of them, or a cooperative
 /// slice's share.
 fn slice_cells<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, s: &Slice) -> BResult<()> {
+    if let Some(live) = image_ref_live(cx, fb, &s.image, s.level, false)? {
+        let s = *s;
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            slice_cells_live(cx, fb, &s)?;
+            Ok(ArmEnd::FallThrough(Vec::new()))
+        });
+        fb.if_(cx, live, then, None)?;
+        return Ok(());
+    }
+    slice_cells_live(cx, fb, s)
+}
+
+fn slice_cells_live<'c>(
+    cx: &mut EmitCx<'c>,
+    fb: &mut FunctionBuilder<'_>,
+    s: &Slice,
+) -> BResult<()> {
     let Loaded {
         decl,
         img,
@@ -2145,7 +2326,26 @@ fn shares(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<(SValue,
     Ok((lin, n))
 }
 
-fn query(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, q: &QueryOp) -> BResult<SValue> {
+fn query<'c>(cx: &mut EmitCx<'c>, fb: &mut FunctionBuilder<'_>, q: &QueryOp) -> BResult<SValue> {
+    if let Some(live) = image_ref_live(cx, fb, &q.image, None, false)? {
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let v = query_live(cx, fb, q)?;
+            Ok(ArmEnd::FallThrough(vec![v]))
+        });
+        let zero: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, _| {
+            let z = u32s(fb, 1, 0)?;
+            Ok(ArmEnd::FallThrough(vec![z]))
+        });
+        let merged = fb.if_(cx, live, then, Some(zero))?.0;
+        return match merged[..] {
+            [v] => Ok(v),
+            _ => Err(cx.fail("a guarded query without its merged value")),
+        };
+    }
+    query_live(cx, fb, q)
+}
+
+fn query_live(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, q: &QueryOp) -> BResult<SValue> {
     // A size query at a level answers from the image's first level ([`level_extent`]): a storage
     // slot's first level view, a sampled image's level 0.
     let storage = decl_of(cx, &q.image).is_some_and(|d| d.usage == ImageUsage::Storage);

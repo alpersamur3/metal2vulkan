@@ -212,7 +212,38 @@ fn rmw(op: AirOp, signed: bool) -> Option<AtomicOp> {
 }
 
 /// Emit texture atomic `a`: its result value (`None` for a store).
-pub(super) fn emit(
+pub(super) fn emit<'c>(
+    cx: &mut EmitCx<'c>,
+    fb: &mut FunctionBuilder<'_>,
+    a: &TexAtomic,
+) -> BResult<Option<SValue>> {
+    if let Some(live) = super::emit::image_ref_live(cx, fb, &a.image, None, false)? {
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let v = emit_live(cx, fb, a)?;
+            Ok(ArmEnd::FallThrough(v.into_iter().collect()))
+        });
+        let other: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let v = if a.expected.is_some() {
+                let b = fb.module().ty(SType::Bool)?;
+                let f = fb.module().constant(Constant::Scalar {
+                    ty: b,
+                    bits: ConstBits(0),
+                })?;
+                vec![fb.module().const_value(f)?]
+            } else if let Some(result) = &a.result {
+                vec![super::emit::zero_of_demote(cx, fb, result)?]
+            } else {
+                Vec::new()
+            };
+            Ok(ArmEnd::FallThrough(v))
+        });
+        let merged = fb.if_(cx, live, then, Some(other))?.0;
+        return Ok(merged.first().copied());
+    }
+    emit_live(cx, fb, a)
+}
+
+fn emit_live(
     cx: &mut EmitCx<'_>,
     fb: &mut FunctionBuilder<'_>,
     a: &TexAtomic,

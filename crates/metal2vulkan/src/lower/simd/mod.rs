@@ -407,6 +407,14 @@ pub struct SimdPlan {
     pub quad_free: bool,
 }
 
+impl SimdPlan {
+    pub(crate) fn require_quad_swaps(&mut self) {
+        self.direct_ops = self.direct_ops.union(OpBits::QUAD);
+        self.cluster_ops = self.cluster_ops.union(OpBits::QUAD);
+        self.groups = true;
+    }
+}
+
 /// Whether every cross-lane operation of a function stays inside its quad: some group operation,
 /// each of quad scope, and no simdgroup-scope operation, multiply-add, barrier or fence. Such a
 /// function needs no 32-lane group: its quads are four aligned subgroup lanes at any subgroup

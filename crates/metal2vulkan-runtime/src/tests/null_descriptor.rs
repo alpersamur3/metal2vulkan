@@ -766,10 +766,10 @@ mod on_device {
                 .driver_info_as_c_str()
                 .map(|info| info.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            assert!(
-                offered && robustness2.null_descriptor == vk::TRUE,
-                "{name} ({info}): no VK_EXT_robustness2 nullDescriptor"
-            );
+            if !offered || robustness2.null_descriptor != vk::TRUE {
+                eprintln!("{name} ({info}): the raw native-null test needs nullDescriptor");
+                continue;
+            }
             // SAFETY: as above, and the device offers `nullDescriptor`.
             let got = unsafe { run(vk_instance, physical.raw()) }
                 .unwrap_or_else(|error| panic!("{name} ({info}): {error}"));

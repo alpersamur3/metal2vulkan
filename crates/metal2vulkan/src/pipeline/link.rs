@@ -761,8 +761,10 @@ fn layout(
                 )));
             }
             if let ResourceKind::Heap(class) = d.slot.kind {
-                // A heap array's count is link's (the contract states 0).
-                if d.count != 0 {
+                // A heap array's count is link's (the contract states 0); the occupancy buffer is
+                // one storage buffer descriptor (count 1).
+                let expected = u32::from(class == HandleClass::Occupancy);
+                if d.count != expected {
                     return Err(Error::Internal(InternalError::new(
                         InternalKind::Invariant,
                         format!("heap binding {:?} with count {}", d.slot, d.count),
@@ -829,7 +831,7 @@ fn layout(
     let planes_set = second_plane_set(&heap, table, p)?;
     let heap_set = match heap.is_empty() {
         true => None,
-        false => Some(identity_set(&heap, table)?),
+        false => Some(identity_set(&heap, table, p)?),
     };
     if planes_set.is_some() && heap_set.is_none() {
         return Err(Error::Internal(InternalError::new(
@@ -1009,12 +1011,29 @@ pub(crate) const IDENTITY_SAMPLERS: u32 = 4_000;
 /// type's binding, as the variables of one set and binding may be (Vulkan's "DescriptorSet and
 /// Binding Assignment"). Bindings 2, 3 and 4 are the sampler arrays of the three uses, each element
 /// the device's sampler of that use made of the sampler whose resource ID holds its index: plain
-/// (2), with depth comparison (3), and for an integer texture (4), every filter nearest. Every
-/// stage sees every array, partially bound, updated after binding and while unused elements are
-/// pending: the floor's features. A second-plane class is set 2's ([`second_plane_set`]).
+/// Set 1's binding of the live-slot occupancy bitset on devices without `nullDescriptor`.
+pub const OCCUPANCY_BINDING: u32 = 7;
+/// Base `u32` word offset in the occupancy buffer for set 1 binding 0 (`SAMPLED_IMAGE`, 131,072 bits).
+pub const OCCUPANCY_SAMPLED_WORD_BASE: u32 = 0;
+/// Base `u32` word offset in the occupancy buffer for set 1 binding 1 (`STORAGE_IMAGE`, 131,072 bits).
+pub const OCCUPANCY_STORAGE_WORD_BASE: u32 = 4096;
+/// Base `u32` word offset in the occupancy buffer for set 1 binding 5 (`UNIFORM_TEXEL_BUFFER`, 65,536 bits).
+pub const OCCUPANCY_UNIFORM_TEXEL_WORD_BASE: u32 = 8192;
+/// Base `u32` word offset in the occupancy buffer for set 1 binding 6 (`STORAGE_TEXEL_BUFFER`, 65,536 bits).
+pub const OCCUPANCY_STORAGE_TEXEL_WORD_BASE: u32 = 10240;
+/// Base `u32` word offset in the occupancy buffer for set 2 binding 0 (`SECOND_PLANE`, 65,536 bits).
+pub const OCCUPANCY_SECOND_PLANE_WORD_BASE: u32 = 12288;
+/// Total `u32` words in the occupancy bitset buffer (64 KiB).
+pub const OCCUPANCY_WORDS: u32 = 16384;
+
+/// Set 1's bindings under the identity domains: the sampled- and storage-texture arrays (bindings
+/// 0 and 1), the uniform and storage texel-buffer arrays (bindings 5 and 6) and the three sampler
+/// arrays: plain (2), with depth comparison (3), and for an integer texture (4), every filter
+/// nearest. On a device without `nullDescriptor`, binding 7 carries the live-slot occupancy bitset.
 fn identity_set(
     heap: &BTreeMap<HandleClass, HeapDecl>,
     table: &mut LinkTable,
+    p: &DeviceProfile,
 ) -> Result<DescriptorSetLayout, Error> {
     for (class, h) in heap {
         let binding = match (h.ty, class) {
@@ -1023,6 +1042,7 @@ fn identity_set(
             (vk::DescriptorType::STORAGE_IMAGE, _) => 1,
             (vk::DescriptorType::UNIFORM_TEXEL_BUFFER, _) => 5,
             (vk::DescriptorType::STORAGE_TEXEL_BUFFER, _) => 6,
+            (vk::DescriptorType::STORAGE_BUFFER, HandleClass::Occupancy) => OCCUPANCY_BINDING,
             (
                 vk::DescriptorType::SAMPLER,
                 HandleClass::Sampler {
@@ -1062,25 +1082,37 @@ fn identity_set(
         flags,
         variables: 0,
     };
+    let mut bindings = vec![
+        array(0, vk::DescriptorType::SAMPLED_IMAGE, IDENTITY_TEXTURES),
+        array(1, vk::DescriptorType::STORAGE_IMAGE, IDENTITY_TEXTURES),
+        array(2, vk::DescriptorType::SAMPLER, IDENTITY_SAMPLERS),
+        array(3, vk::DescriptorType::SAMPLER, IDENTITY_SAMPLERS),
+        array(4, vk::DescriptorType::SAMPLER, IDENTITY_SAMPLERS),
+        array(
+            5,
+            vk::DescriptorType::UNIFORM_TEXEL_BUFFER,
+            IDENTITY_TEXTURES,
+        ),
+        array(
+            6,
+            vk::DescriptorType::STORAGE_TEXEL_BUFFER,
+            IDENTITY_TEXTURES,
+        ),
+    ];
+    if !p.fields().descriptors.null_descriptor {
+        bindings.push(DescriptorBinding {
+            binding: OCCUPANCY_BINDING,
+            ty: vk::DescriptorType::STORAGE_BUFFER,
+            count: 1,
+            stages: vk::ShaderStageFlags::ALL,
+            source: BindingSource::IdentityArray,
+            flags: vk::DescriptorBindingFlags::empty(),
+            variables: 0,
+        });
+    }
     Ok(DescriptorSetLayout {
         set: 1,
-        bindings: vec![
-            array(0, vk::DescriptorType::SAMPLED_IMAGE, IDENTITY_TEXTURES),
-            array(1, vk::DescriptorType::STORAGE_IMAGE, IDENTITY_TEXTURES),
-            array(2, vk::DescriptorType::SAMPLER, IDENTITY_SAMPLERS),
-            array(3, vk::DescriptorType::SAMPLER, IDENTITY_SAMPLERS),
-            array(4, vk::DescriptorType::SAMPLER, IDENTITY_SAMPLERS),
-            array(
-                5,
-                vk::DescriptorType::UNIFORM_TEXEL_BUFFER,
-                IDENTITY_TEXTURES,
-            ),
-            array(
-                6,
-                vk::DescriptorType::STORAGE_TEXEL_BUFFER,
-                IDENTITY_TEXTURES,
-            ),
-        ],
+        bindings,
         flags: vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL,
     })
 }

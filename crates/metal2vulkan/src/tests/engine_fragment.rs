@@ -1369,9 +1369,9 @@ fn every_access_inside_the_interlock_is_coherent() {
         }
     }
     // Every kind is checked under each model that can hold it (`GLSL450` has no coherent device
-    // address, and a render stage no bound buffer).
+    // address). A fragment may read the descriptor occupancy buffer.
     assert!(
-        seen[0][0] == 0 && seen[0][1] == 0 && seen[0][2] > 0,
+        seen[0][0] > 0 && seen[0][1] == 0 && seen[0][2] > 0,
         "{seen:?}"
     );
     assert!(seen[1][1] > 0 && seen[1][2] > 0, "{seen:?}");

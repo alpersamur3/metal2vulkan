@@ -489,11 +489,38 @@ pub(super) struct At<'a> {
 /// docs): its shape's routine's value (`routine::Extended`), called with the coordinate, the
 /// layer and the level its mip filter reads at, each taken in the sample's own position (a level
 /// from derivatives or gradients too, so no implicit derivative crosses a call).
-pub(crate) fn emit(
-    cx: &mut EmitCx<'_>,
+pub(crate) fn emit<'c>(
+    cx: &mut EmitCx<'c>,
     fb: &mut FunctionBuilder<'_>,
     e: &Sample,
 ) -> BResult<SValue> {
+    if cx.decl.families.texture.occupancy.is_some() {
+        let (element, _) = crate::lower::texture::identity_id(cx, fb, e.texture)?;
+        if let Some(live) = crate::lower::texture::occupancy_live(
+            cx,
+            fb,
+            crate::pipeline::OCCUPANCY_SAMPLED_WORD_BASE,
+            element,
+        )? {
+            let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+                let v = emit_live(cx, fb, e)?;
+                Ok(ArmEnd::FallThrough(vec![v]))
+            });
+            let zero: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+                let z = crate::lower::texture::zero_of_demote(cx, fb, &e.result)?;
+                Ok(ArmEnd::FallThrough(vec![z]))
+            });
+            let Merged(merged) = fb.if_(cx, live, then, Some(zero))?;
+            return match merged[..] {
+                [v] => Ok(v),
+                _ => Err(cx.fail("a guarded extended-range sample without its merged value")),
+            };
+        }
+    }
+    emit_live(cx, fb, e)
+}
+
+fn emit_live(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, e: &Sample) -> BResult<SValue> {
     let coord = cx.operand(fb, e.coord)?;
     let layer = match e.layer {
         Some(l) => Some(cx.operand(fb, l)?),

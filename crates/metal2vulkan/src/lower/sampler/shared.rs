@@ -24,7 +24,8 @@
 //! runs on a size of ones and zero taps, whose value is discarded.
 
 use crate::lower::emit::EmitCx;
-use crate::lower::texture::{dispatch, with_word, NullLeaf};
+use crate::lower::texture::{dispatch, identity_id, occupancy_live, with_word, NullLeaf};
+use crate::spirv::builder::constructs::{ArmEnd, ArmFn, Merged};
 use crate::spirv::builder::FunctionBuilder;
 use crate::spirv::error::BResult;
 use crate::spirv::ids::Value as SValue;
@@ -102,8 +103,8 @@ fn bits(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, a: &Sampling) -> BRes
 
 /// The value of the shared switch over `c` (module docs): its sampling's value where a handle
 /// names a candidate, else `null`'s.
-pub(crate) fn shared_value(
-    cx: &mut EmitCx<'_>,
+pub(crate) fn shared_value<'c>(
+    cx: &mut EmitCx<'c>,
     fb: &mut FunctionBuilder<'_>,
     c: &Candidates<'_>,
     null: &NullLeaf<'_>,
@@ -124,6 +125,20 @@ pub(crate) fn shared_value(
     let [size, bits, named] = facts[..] else {
         return Err(cx.fail("a shared switch's facts without their values"));
     };
+    if cx.decl.families.texture.occupancy.is_some() {
+        let then: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
+            let x = super::bicubic::emit_shared(cx, fb, first, (size, image), b, bits, c)?;
+            let x = with_word(cx, fb, &first.result, x, None)?;
+            Ok(ArmEnd::FallThrough(vec![x]))
+        });
+        let other: ArmFn<'_, EmitCx<'c>> =
+            Box::new(move |fb, cx| Ok(ArmEnd::FallThrough(null(cx, fb)?)));
+        let Merged(merged) = fb.if_(cx, named, then, Some(other))?;
+        return match merged[..] {
+            [v] => Ok(v),
+            _ => Err(cx.fail("a guarded shared switch without its merged value")),
+        };
+    }
     let x = super::bicubic::emit_shared(cx, fb, first, (size, image), b, bits, c)?;
     let x = with_word(cx, fb, &first.result, x, None)?;
     let [n] = null(cx, fb)?[..] else {
@@ -167,6 +182,34 @@ fn facts(
     let yes = scalar(fb, bool_, 1)?;
     let no = scalar(fb, bool_, 0)?;
     let read = |cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, a: &Sampling| {
+        let k = key(cx, a)?;
+        let (element, _) = identity_id(cx, fb, k.texture)?;
+        if let Some(live) = occupancy_live(
+            cx,
+            fb,
+            crate::pipeline::OCCUPANCY_SAMPLED_WORD_BASE,
+            element,
+        )? {
+            let then: ArmFn<'_, EmitCx<'_>> = Box::new(move |fb, cx| {
+                let img = c.image(cx, fb, a)?;
+                let level = fb.module().const_value(zero)?;
+                let size = fb.query(ImageQuery::SizeLod(level), img)?;
+                let bits = bits(cx, fb, a)?;
+                Ok(ArmEnd::FallThrough(vec![
+                    size,
+                    bits,
+                    fb.module().const_value(yes)?,
+                ]))
+            });
+            let other: ArmFn<'_, EmitCx<'_>> = Box::new(move |fb, _| {
+                Ok(ArmEnd::FallThrough(vec![
+                    fb.module().const_value(ones)?,
+                    fb.module().const_value(zero)?,
+                    fb.module().const_value(no)?,
+                ]))
+            });
+            return Ok(fb.if_(cx, live, then, Some(other))?.0);
+        }
         let img = c.image(cx, fb, a)?;
         let level = fb.module().const_value(zero)?;
         let size = fb.query(ImageQuery::SizeLod(level), img)?;

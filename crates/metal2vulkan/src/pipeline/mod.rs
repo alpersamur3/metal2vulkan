@@ -132,7 +132,10 @@ pub use layout::{
 };
 pub use link::{
     heap_sampler_capacity, heap_unused_while_pending, in_place_word, INPUT_ATTACHMENT_SET,
-    IN_PLACE, IN_PLACE_COLORS, IN_PLACE_COLOR_SHIFT, SECOND_PLANE_SET,
+    IN_PLACE, IN_PLACE_COLORS, IN_PLACE_COLOR_SHIFT, OCCUPANCY_BINDING,
+    OCCUPANCY_SAMPLED_WORD_BASE, OCCUPANCY_SECOND_PLANE_WORD_BASE,
+    OCCUPANCY_STORAGE_TEXEL_WORD_BASE, OCCUPANCY_STORAGE_WORD_BASE,
+    OCCUPANCY_UNIFORM_TEXEL_WORD_BASE, OCCUPANCY_WORDS, SECOND_PLANE_SET,
 };
 pub use lower_inputs::{
     AliasView, AmplificationDraws, ChannelWrite, ExtendedRangeColor, ExtendedUnormBlend,

@@ -121,7 +121,6 @@ pub(super) fn at_the_floor() -> Queried {
     features.vulkan13.dynamic_rendering = vk::TRUE;
     features.vulkan13.pipeline_creation_cache_control = vk::TRUE;
     features.vulkan13.maintenance4 = vk::TRUE;
-    features.robustness2.null_descriptor = vk::TRUE;
     features.line_rasterization.bresenham_lines = vk::TRUE;
 
     Queried {
@@ -142,8 +141,8 @@ pub(super) fn at_the_floor() -> Queried {
             .max_descriptor_set_update_after_bind_storage_images(3 * 65_536)
             .max_per_stage_descriptor_update_after_bind_samplers(3 * 8000)
             .max_descriptor_set_update_after_bind_samplers(3 * 8000)
-            .max_per_stage_update_after_bind_resources(6 * 65_536 + 8)
-            .max_update_after_bind_descriptors_in_all_pools(6 * 65_536 + 3 * 8000),
+            .max_per_stage_update_after_bind_resources(6 * 65_536 + 9)
+            .max_update_after_bind_descriptors_in_all_pools(6 * 65_536 + 3 * 8000 + 1),
         features,
         extensions: DEVICE_EXTENSIONS
             .iter()
@@ -358,6 +357,10 @@ fn the_translator_sees_only_what_device_creation_enables() {
     let mut device = at_the_floor();
     device.features.core.geometry_shader = vk::TRUE;
     device.features.vulkan13.robust_image_access = vk::TRUE;
+    device
+        .extensions
+        .push(ash::ext::robustness2::NAME.to_owned());
+    device.features.robustness2.null_descriptor = vk::TRUE;
     device.features.robustness2.robust_buffer_access2 = vk::TRUE;
     let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
     assert_eq!(
@@ -493,17 +496,23 @@ fn the_small_floor_takes_a_device_without_the_layer_output_and_with_workgroups_o
     let named: Vec<String> = below.missing.iter().map(|m| format!("{m:?}")).collect();
     assert_eq!(named.len(), 4, "{named:?}");
     assert!(named[0].contains("shaderOutputLayer"), "{named:?}");
-    assert!(named[1..].iter().all(|m| m.contains("maxComputeWorkGroup")), "{named:?}");
+    assert!(
+        named[1..].iter().all(|m| m.contains("maxComputeWorkGroup")),
+        "{named:?}"
+    );
     let capabilities =
         crate::floor::decide_under(&device, true).unwrap_or_else(|below| panic!("{below}"));
     // Left off, not asked of the device: the translator refuses what would write `Layer`.
-    assert_eq!(capabilities.features.vulkan12.shader_output_layer, vk::FALSE);
+    assert_eq!(
+        capabilities.features.vulkan12.shader_output_layer,
+        vk::FALSE
+    );
 }
 
 #[test]
 fn the_small_floor_enables_the_layer_output_where_reported_and_is_the_floor_otherwise() {
-    let capabilities = crate::floor::decide_under(&at_the_floor(), true)
-        .unwrap_or_else(|below| panic!("{below}"));
+    let capabilities =
+        crate::floor::decide_under(&at_the_floor(), true).unwrap_or_else(|below| panic!("{below}"));
     assert_eq!(capabilities.features.vulkan12.shader_output_layer, vk::TRUE);
     // Workgroups under 512 are under it too, and so is everything else the floor asks for.
     let mut device = under_the_floor_as_a_g78();
@@ -520,9 +529,8 @@ fn each_missing_feature_is_named() {
     const V12: &str = "VkPhysicalDeviceVulkan12Features";
     const V13: &str = "VkPhysicalDeviceVulkan13Features";
     const CORE: &str = "VkPhysicalDeviceFeatures";
-    const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
     type Clear = fn(&mut Features);
-    let cases: [(Clear, Missing); 61] = [
+    let cases: [(Clear, Missing); 60] = [
         (
             |f| f.vulkan12.buffer_device_address = vk::FALSE,
             feature(V12, "bufferDeviceAddress"),
@@ -736,10 +744,6 @@ fn each_missing_feature_is_named() {
             feature(V13, "maintenance4"),
         ),
         (
-            |f| f.robustness2.null_descriptor = vk::FALSE,
-            feature(ROBUSTNESS2, "nullDescriptor"),
-        ),
-        (
             |f| f.core.sampler_anisotropy = vk::FALSE,
             feature(CORE, "samplerAnisotropy"),
         ),
@@ -805,6 +809,20 @@ fn each_missing_feature_is_named() {
 }
 
 #[test]
+fn native_nulls_need_no_occupancy_descriptor() {
+    let mut device = at_the_floor();
+    device
+        .extensions
+        .push(ash::ext::robustness2::NAME.to_owned());
+    device.features.robustness2.null_descriptor = vk::TRUE;
+    device.vulkan12.max_per_stage_update_after_bind_resources = 393_224;
+    device
+        .vulkan12
+        .max_update_after_bind_descriptors_in_all_pools = 417_216;
+    decide(&device).expect("the native layout fits exactly");
+}
+
+#[test]
 fn each_low_limit_is_named() {
     type Lower = fn(&mut Queried);
     let cases: [(Lower, &str, u32); 18] = [
@@ -859,14 +877,14 @@ fn each_low_limit_is_named() {
             4000,
         ),
         (
-            |d| d.vulkan12.max_per_stage_update_after_bind_resources = 6 * 65_536 + 7,
+            |d| d.vulkan12.max_per_stage_update_after_bind_resources = 6 * 65_536 + 8,
             "maxPerStageUpdateAfterBindResources",
-            6 * 65_536 + 8,
+            6 * 65_536 + 9,
         ),
         (
-            |d| d.vulkan12.max_update_after_bind_descriptors_in_all_pools = 6 * 65_536 + 23_999,
+            |d| d.vulkan12.max_update_after_bind_descriptors_in_all_pools = 6 * 65_536 + 24_000,
             "maxUpdateAfterBindDescriptorsInAllPools",
-            6 * 65_536 + 24_000,
+            6 * 65_536 + 24_001,
         ),
         (
             |d| d.limits.max_compute_work_group_invocations = 1023,
@@ -1324,7 +1342,6 @@ fn every_missing_item_is_named_at_once() {
         below.missing,
         [
             Missing::Extension(ash::khr::swapchain::NAME),
-            Missing::Extension(ash::ext::robustness2::NAME),
             Missing::Extension(ash::ext::line_rasterization::NAME),
             feature("VkPhysicalDeviceFeatures", "shaderInt64"),
             feature("VkPhysicalDeviceVulkan13Features", "dynamicRendering"),
@@ -1347,7 +1364,7 @@ fn every_missing_item_is_named_at_once() {
     assert_eq!(
         below.to_string(),
         "the device is below the runtime's floor: it lacks VK_KHR_swapchain; \
-         VK_EXT_robustness2; VK_EXT_line_rasterization; VkPhysicalDeviceFeatures.shaderInt64; VkPhysicalDeviceVulkan13Features.dynamicRendering; \
+         VK_EXT_line_rasterization; VkPhysicalDeviceFeatures.shaderInt64; VkPhysicalDeviceVulkan13Features.dynamicRendering; \
          maxColorAttachments 4, below 8; a queue family with graphics and compute; a memory \
          type with VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | \
          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT for buffers (the device offers buffers: type 0 \
@@ -2052,7 +2069,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
 #[test]
 fn the_optional_features_decide_the_capabilities() {
     type Set = fn(&mut Features);
-    let cases: [(Set, &str); 9] = [
+    let cases: [(Set, &str); 10] = [
         (|f| f.vulkan12.shader_float16 = vk::TRUE, "float16"),
         (
             |f| f.core.shader_storage_image_read_without_format = vk::TRUE,
@@ -2086,6 +2103,10 @@ fn the_optional_features_decide_the_capabilities() {
             |f| f.robustness2.robust_image_access2 = vk::TRUE,
             "robust_image_access2",
         ),
+        (
+            |f| f.robustness2.null_descriptor = vk::TRUE,
+            "null_descriptor",
+        ),
     ];
     assert_eq!(
         cases.len(),
@@ -2112,6 +2133,10 @@ fn the_optional_features_decide_the_capabilities() {
             ),
             ("texel_offset_operand", capabilities.texel_offset_operand),
             ("robust_image_access2", capabilities.robust_image_access2),
+            (
+                "null_descriptor",
+                capabilities.features.robustness2.null_descriptor == vk::TRUE,
+            ),
         ];
         for (name, value) in answers {
             assert_eq!(
@@ -2790,6 +2815,10 @@ fn a_mali_g715_shaped_device_is_above_the_floor() {
     let mut device = at_the_floor();
     device
         .extensions
+        .push(ash::ext::robustness2::NAME.to_owned());
+    device.features.robustness2.null_descriptor = vk::TRUE;
+    device
+        .extensions
         .push(ash::ext::rasterization_order_attachment_access::NAME.to_owned());
     device
         .features
@@ -2809,11 +2838,11 @@ fn a_mali_g715_shaped_device_is_above_the_floor() {
     );
     assert_eq!(capabilities.features.core.multi_viewport, vk::FALSE);
     assert_eq!(
-        capabilities.features.core.vertex_pipeline_stores_and_atomics,
+        capabilities
+            .features
+            .core
+            .vertex_pipeline_stores_and_atomics,
         vk::FALSE
     );
-    assert_eq!(
-        capabilities.features.robustness2.null_descriptor,
-        vk::TRUE
-    );
+    assert_eq!(capabilities.features.robustness2.null_descriptor, vk::TRUE);
 }

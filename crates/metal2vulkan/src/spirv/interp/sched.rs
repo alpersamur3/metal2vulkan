@@ -20,7 +20,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
-use crate::pipeline::sym::{SpecKey, VaryingKey};
+use crate::pipeline::sym::{
+    HandleClass, ImageAccess, ImageDim, ResourceKind, ResourceSlot, SpecKey, VaryingKey,
+};
 use crate::spirv::ids::{BlockId, ConstId, FuncId, GlobalId, TypeId, Value, VarId};
 use crate::spirv::ir::{
     ExecMode, ExecModel, GlobalKind, Inst, InstNode, Scope, StorageClass, Terminator, TypedModule,
@@ -1138,17 +1140,64 @@ fn terminate(p: &Prog<'_>, l: &mut Lane, term: &Terminator) -> IResult<()> {
     }
 }
 
+/// Synthesizes set 1's binding-7 occupancy bitset from `images` when a test does not bind an
+/// explicit occupancy buffer: slot 0 is always 0 (nil), and every non-zero placed element has its
+/// bit set in the region of its descriptor array.
+fn synthesize_occupancy(slot: ResourceSlot, images: &[super::Image]) -> super::Buffer {
+    use crate::pipeline::{
+        OCCUPANCY_SAMPLED_WORD_BASE, OCCUPANCY_SECOND_PLANE_WORD_BASE,
+        OCCUPANCY_STORAGE_TEXEL_WORD_BASE, OCCUPANCY_STORAGE_WORD_BASE,
+        OCCUPANCY_UNIFORM_TEXEL_WORD_BASE, OCCUPANCY_WORDS,
+    };
+    let mut words = vec![0u32; OCCUPANCY_WORDS as usize];
+    for img in images {
+        if img.element == 0 {
+            continue;
+        }
+        let base = match img.slot.kind {
+            ResourceKind::Heap(HandleClass::Image(c)) => match (c.dim, c.access) {
+                (ImageDim::Buffer, ImageAccess::Sampled) => OCCUPANCY_UNIFORM_TEXEL_WORD_BASE,
+                (ImageDim::Buffer, ImageAccess::Storage) => OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
+                (_, ImageAccess::Sampled) => OCCUPANCY_SAMPLED_WORD_BASE,
+                (_, ImageAccess::Storage) => OCCUPANCY_STORAGE_WORD_BASE,
+            },
+            ResourceKind::Heap(HandleClass::SecondPlane(_)) => OCCUPANCY_SECOND_PLANE_WORD_BASE,
+            _ => continue,
+        };
+        let idx = (base + (img.element >> 5)) as usize;
+        if let Some(word) = words.get_mut(idx) {
+            *word |= 1u32 << (img.element & 31);
+        }
+    }
+    let bytes = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    super::Buffer {
+        slot: Some(slot),
+        address: None,
+        bytes,
+    }
+}
+
 /// See [`super::run`].
 pub(super) fn run(
     m: &TypedModule,
     cfg: &Config,
-    res: Resources,
+    mut res: Resources,
     images: Vec<super::Image>,
     inputs: BTreeMap<VaryingKey, Vec<u8>>,
 ) -> IResult<(Outcome, Vec<super::Image>)> {
     let model = m.entry().model;
     if !matches!(model, ExecModel::GLCompute | ExecModel::Vertex) {
         return Err(Unmodelled::ExecModel(model).err());
+    }
+    let caller_bufs = res.buffers.len();
+    for g in m.globals() {
+        if let GlobalKind::Resource(slot) = &g.kind {
+            if slot.kind == ResourceKind::Heap(HandleClass::Occupancy)
+                && !res.buffers.iter().any(|b| b.slot == Some(*slot))
+            {
+                res.buffers.push(synthesize_occupancy(*slot, &images));
+            }
+        }
     }
     // Kept apart from `res`, whose buffers the run consumes: specialization-length arrays (the
     // threadgroup arena) are sized by these values for the whole run.
@@ -1254,7 +1303,12 @@ pub(super) fn run(
     }
     stats.sort_by_key(|(k, _)| *k);
     let outcome = Outcome {
-        buffers: sh.bufs.into_iter().map(|r| r.bytes).collect(),
+        buffers: sh
+            .bufs
+            .into_iter()
+            .take(caller_bufs)
+            .map(|r| r.bytes)
+            .collect(),
         steps,
         invocations: stats.into_iter().map(|(_, s)| s).collect(),
     };
