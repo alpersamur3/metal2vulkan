@@ -271,6 +271,48 @@ impl Device {
 }
 
 impl Block {
+    /// No Metal counterpart: from now on, the consumer writes this Shared block's memory on the
+    /// host only where it announces each write with [`Block::host_writes_done`] before it commits
+    /// the command buffers that read it. A texture over a buffer in the block in an image of its
+    /// own ([`Buffer::new_texture`](crate::Buffer::new_texture)) made from then on then takes
+    /// its bytes in as over an exported block (`crate::over::ExportedOvers`): once after each
+    /// event that changes them, an announced write among them, not at every submission that
+    /// uses it. A consumer that keeps a copy of memory the device cannot import, and writes the
+    /// copy itself at each commit (reims-vgpu's copies of host pages), knows each byte it changes.
+    /// The runtime's own host writes into the block (a new buffer's zeroing, a texture's
+    /// `replaceRegion` into a buffer's bytes) announce themselves. Every device address of the
+    /// block's memory counts as gone out from the start, as its info states it
+    /// ([`BlockInfo::gpu_address`](crate::BlockInfo::gpu_address)): a write through an address
+    /// outside a command's resources changes every such texture's bytes. A texture made before the
+    /// call keeps the Shared rules. Calling it again changes nothing.
+    ///
+    /// Err: [`Refusal::NotHostWritable`] for a block the host does not map (Private, exported,
+    /// or an import the runtime does not map); [`Error::Quiesced`].
+    pub fn announce_host_writes(&self) -> Result<(), Error> {
+        let (_, block) = self.held()?;
+        if block.memory.mapping.is_none() || block.memory.exported() {
+            return Err(Error::Refused(Refusal::NotHostWritable { block: self.id }));
+        }
+        block.announced.store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    /// No Metal counterpart: the consumer wrote the bytes `start..end` of this block on the host
+    /// ([`Block::announce_host_writes`]): each texture over them in an image of its own takes them
+    /// in again before its next use by a command buffer committed after the call. It records
+    /// nothing and waits for nothing. Nothing for a block whose writes are not announced, whose
+    /// textures take their bytes at every submission.
+    ///
+    /// Err: [`Refusal::InScheduledHandler`] in a scheduled handler; [`Error::Quiesced`].
+    pub fn host_writes_done(&self, start: u64, end: u64) -> Result<(), Error> {
+        crate::command::not_in_scheduled_handler()?;
+        let (core, block) = self.held()?;
+        if block.announced.load(std::sync::atomic::Ordering::Acquire) && start < end {
+            core.work.exported_changed(block.memory.id, (start, end));
+        }
+        Ok(())
+    }
+
     /// No Metal counterpart: the other API's writes into this exported block
     /// ([`Device::new_exported_block`]) are done, and the runtime's commands may now read them.
     /// The consumer calls it once the other API's work that wrote the block has completed (its

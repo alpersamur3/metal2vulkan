@@ -19,6 +19,7 @@ impl Refusal {
             Refusal::ManagedCopyExported { .. } => RefusalBasis::Ours,
             Refusal::ZeroRangePastBlock { .. } => RefusalBasis::Ours,
             Refusal::ZeroRangeShared { .. } => RefusalBasis::Ours,
+            Refusal::NotHostWritable { .. } => RefusalBasis::Ours,
             Refusal::NotExported { .. } => RefusalBasis::Ours,
             Refusal::SurfacePlanes { .. } => RefusalBasis::Ours,
             Refusal::ModifiedRange { .. } => RefusalBasis::Ours,

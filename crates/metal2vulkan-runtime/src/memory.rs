@@ -573,6 +573,9 @@ pub(crate) struct Block {
     /// memory, which its planes alias and which a part hands over whole
     /// (`crate::handed::Aliases`). `None` for every other block.
     pub(crate) aliases: Option<Arc<crate::handed::Aliases>>,
+    /// Of a Shared block whose host writes the consumer announces
+    /// ([`crate::Block::announce_host_writes`]): set once, from then on.
+    pub(crate) announced: AtomicBool,
 }
 
 impl Block {
@@ -586,6 +589,27 @@ impl Block {
             _under: None,
             _chunks: Vec::new(),
             aliases: None,
+            announced: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether its bytes change only by events the runtime sees, so a texture over a buffer in it
+    /// in an image of its own takes them in only after one (`crate::over::ExportedOvers`): an
+    /// exported block, or a Shared block whose host writes the consumer announces
+    /// ([`crate::Block::announce_host_writes`]).
+    pub(crate) fn copies_on_events(&self) -> bool {
+        self.memory.exported() || self.announced.load(Ordering::Acquire)
+    }
+
+    /// Where [`Self::copies_on_events`]: the flag a write through an address reads
+    /// (`crate::over::ExportedOvers`). An exported block's is set once an address of it goes out
+    /// ([`Self::address_out`]); an announced Shared block's is set from the start, as the
+    /// consumer has its device address from its info ([`BlockInfo::gpu_address`]).
+    pub(crate) fn events_addressed(&self) -> Option<Arc<AtomicBool>> {
+        match &self.addressed {
+            Some(addressed) => Some(Arc::clone(addressed)),
+            None => (self.announced.load(Ordering::Acquire))
+                .then(|| Arc::new(AtomicBool::new(true))),
         }
     }
 
@@ -611,6 +635,7 @@ impl Block {
             _chunks: Vec::new(),
             addressed: None,
             aliases: None,
+            announced: AtomicBool::new(false),
         }
     }
 
@@ -625,6 +650,7 @@ impl Block {
             _chunks: Vec::new(),
             addressed: None,
             aliases: None,
+            announced: AtomicBool::new(false),
         }
     }
 }
@@ -2643,6 +2669,7 @@ pub(crate) fn sparse_block(
         _chunks: chunks,
         addressed: None,
         aliases: None,
+        announced: AtomicBool::new(false),
     }
 }
 

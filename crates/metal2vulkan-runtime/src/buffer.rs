@@ -279,6 +279,10 @@ impl Device {
                     };
                     let nanos = crate::host_time() - started;
                     (self.core().counters).timed(Part::ZeroWrite, length - from, nanos, false);
+                    // A host write of an announced block's bytes (`crate::over::ExportedOvers`).
+                    if block.copies_on_events() {
+                        (self.core().work).exported_changed(block.memory.id, (offset + from, end));
+                    }
                     if block.memory.len > MemoryClass::Shared.block_len() {
                         let part = Part::LongTakeZeroWrite;
                         (self.core().counters).timed(part, length - from, nanos, false);

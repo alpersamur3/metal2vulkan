@@ -2704,12 +2704,11 @@ impl Device {
             let image = Arc::clone(texture.inner.imaged());
             (buffer.over_entries()).add(texture.inner.id, image, copy, copy.range);
         }
-        // Over an exported block, the submissions keep what changes its bytes
-        // (`crate::over::ExportedOvers`).
+        // Over an exported block, or a Shared block whose host writes the consumer announces, the
+        // submissions keep what changes its bytes (`crate::over::ExportedOvers`).
         if let Some((buffer, copy)) = texture.copied_over().filter(|(_, copy)| copy.exported) {
-            if let Some(addressed) = &buffer.held().0.addressed {
-                core.work
-                    .exported_over(&texture.inner, &copy, Arc::clone(addressed));
+            if let Some(addressed) = buffer.held().0.events_addressed() {
+                core.work.exported_over(&texture.inner, &copy, addressed);
             }
         }
         Ok(texture)
@@ -6678,6 +6677,15 @@ impl Texture {
                     bytes.copy_to(from, host.add(to), len)
                 }
             }
+            // A write of an announced Shared block's bytes changes them for every texture over
+            // them in an image of its own (`crate::over::ExportedOvers`).
+            if let Some(named) = inner.named.as_ref() {
+                let (block, _) = named.buffer.held();
+                if block.copies_on_events() {
+                    let span = named.buffer.span();
+                    (inner.core.work).exported_changed(span.block, (span.start, span.end));
+                }
+            }
             let Some(buffer) = inner.over() else {
                 return self.upload_region(region, level, slice);
             };
@@ -8155,7 +8163,7 @@ pub(crate) trait TextureObject {
             shared: named.buffer.is_shared(),
             class: device_copy.is_none().then_some(block.memory.class),
             imported: device_copy.is_none() && block.memory.imported(),
-            exported: device_copy.is_none() && block.memory.exported(),
+            exported: device_copy.is_none() && block.copies_on_events(),
             kind: OverCopyKind {
                 cause,
                 pixel_format: d.pixel_format,
