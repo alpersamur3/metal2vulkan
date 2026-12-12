@@ -49,9 +49,14 @@ const BLOCK_MIB: std::ops::RangeInclusive<u64> = 1..=64;
 /// nonzero.
 const IDLE_MS: std::ops::RangeInclusive<u64> = 50..=60_000;
 
-/// The pool's footprint in this process: the unit's length and how long the pool keeps a class's
-/// reserve and surplus idle allocations, set once by the consumer ([`Footprint::set`]; the Metal
-/// bridge takes it from these variables of its process) and kept ([`Footprint::get`]).
+/// The most MiB `METAL2VULKAN_IDLE_MAX_MIB` caps surplus idle allocations to per memory class
+/// when nonzero (`0` is unlimited).
+const IDLE_MAX_MIB: u64 = 2048;
+
+/// The pool's footprint in this process: the unit's length, how long the pool keeps a class's
+/// reserve and surplus idle allocations, and an optional byte cap on surplus idle allocations,
+/// set once by the consumer ([`Footprint::set`]; the Metal bridge takes it from these variables
+/// of its process) and kept ([`Footprint::get`]).
 ///
 /// - `METAL2VULKAN_BLOCK_MIB` (whole MiB, `1..=64`, clamped; 16 where unset or not a number): the
 ///   unit, [`MemoryClass::block_len`], the length of the pool's allocations, of the texture
@@ -70,6 +75,10 @@ const IDLE_MS: std::ops::RangeInclusive<u64> = 50..=60_000;
 /// - `METAL2VULKAN_IDLE_MS` (milliseconds; 0 or unset keeps [`IDLE_AGE_NANOS`] = 250 ms; positive
 ///   values clamped to `50..=60_000` ms): how long surplus idle allocations (including long
 ///   allocations larger than `block_len`) stay warm in the pool before `vkFreeMemory`.
+/// - `METAL2VULKAN_IDLE_MAX_MIB` (whole MiB; 0 or unset is unlimited; positive values clamped to
+///   `1..=2048` MiB): per-class cap on surplus idle allocation bytes above which the oldest idle
+///   surplus allocation is freed immediately (once its GPU work retires) instead of waiting for
+///   [`Footprint::idle_age_nanos`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Footprint {
     /// The unit, in bytes: a whole number of MiB.
@@ -81,33 +90,53 @@ pub struct Footprint {
     /// How long surplus idle allocations are kept before `vkFreeMemory`, in nanoseconds of
     /// [`host_time`](crate::host_time); defaults to [`IDLE_AGE_NANOS`] (250 ms).
     pub idle_age_nanos: u64,
+    /// Maximum surplus idle allocation bytes kept per memory class before immediate eviction; 0
+    /// is unlimited.
+    pub idle_max_bytes: u64,
 }
 
 /// This process's footprint ([`Footprint::set`], [`Footprint::get`]).
 static FOOTPRINT: std::sync::OnceLock<Footprint> = std::sync::OnceLock::new();
 
 impl Footprint {
-    /// The footprint with no variable set: 16 MiB units, the reserve kept, 250 ms surplus idle age.
+    /// The footprint with no variable set: 16 MiB units, the reserve kept, 250 ms surplus idle
+    /// age, no surplus idle byte cap.
     pub const DEFAULT: Footprint = Footprint {
         block_len: DEFAULT_ALLOCATION_LEN,
         free_reserve_nanos: 0,
         idle_age_nanos: IDLE_AGE_NANOS,
+        idle_max_bytes: 0,
     };
 
     /// The footprint the two variables' values give (`METAL2VULKAN_BLOCK_MIB`,
-    /// `METAL2VULKAN_FREE_RESERVE_MS`), `None` for one unset, with the default surplus idle age.
+    /// `METAL2VULKAN_FREE_RESERVE_MS`), `None` for one unset, with the default surplus idle age
+    /// and no surplus idle byte cap.
     pub fn parse(block_mib: Option<&str>, free_reserve_ms: Option<&str>) -> Footprint {
-        Self::parse_with_idle(block_mib, free_reserve_ms, None)
+        Self::parse_full(block_mib, free_reserve_ms, None, None)
     }
 
     /// The footprint the three variables' values give (`METAL2VULKAN_BLOCK_MIB`,
-    /// `METAL2VULKAN_FREE_RESERVE_MS`, `METAL2VULKAN_IDLE_MS`), `None` for one unset. A value that
-    /// is not a whole number counts as unset; the unit is clamped to `1..=64` MiB, and a positive
-    /// surplus idle age is clamped to `50..=60_000` ms (0 or unset keeps [`IDLE_AGE_NANOS`]).
+    /// `METAL2VULKAN_FREE_RESERVE_MS`, `METAL2VULKAN_IDLE_MS`), `None` for one unset, with no
+    /// surplus idle byte cap.
     pub fn parse_with_idle(
         block_mib: Option<&str>,
         free_reserve_ms: Option<&str>,
         idle_ms: Option<&str>,
+    ) -> Footprint {
+        Self::parse_full(block_mib, free_reserve_ms, idle_ms, None)
+    }
+
+    /// The footprint all four variables' values give (`METAL2VULKAN_BLOCK_MIB`,
+    /// `METAL2VULKAN_FREE_RESERVE_MS`, `METAL2VULKAN_IDLE_MS`, `METAL2VULKAN_IDLE_MAX_MIB`),
+    /// `None` for one unset. A value that is not a whole number counts as unset; the unit is
+    /// clamped to `1..=64` MiB, a positive surplus idle age is clamped to `50..=60_000` ms (0 or
+    /// unset keeps [`IDLE_AGE_NANOS`]), and a positive surplus idle cap is clamped to `1..=2048`
+    /// MiB (0 or unset is unlimited).
+    pub fn parse_full(
+        block_mib: Option<&str>,
+        free_reserve_ms: Option<&str>,
+        idle_ms: Option<&str>,
+        idle_max_mib: Option<&str>,
     ) -> Footprint {
         let number = |value: Option<&str>| value.and_then(|value| value.trim().parse::<u64>().ok());
         let mib = number(block_mib)
@@ -116,10 +145,15 @@ impl Footprint {
             Some(ms) if ms > 0 => ms.clamp(*IDLE_MS.start(), *IDLE_MS.end()) * 1_000_000,
             _ => IDLE_AGE_NANOS,
         };
+        let idle_max_bytes = match number(idle_max_mib) {
+            Some(mib) if mib > 0 => mib.min(IDLE_MAX_MIB) << 20,
+            _ => 0,
+        };
         Footprint {
             block_len: mib << 20,
             free_reserve_nanos: number(free_reserve_ms).map_or(0, |ms| ms.saturating_mul(1_000_000)),
             idle_age_nanos,
+            idle_max_bytes,
         }
     }
 
@@ -285,6 +319,24 @@ pub(crate) fn next_due_with_idle<T: Copy>(
     idle_age: u64,
     reserve_age: u64,
 ) -> Option<(u64, T)> {
+    next_due_with_idle_and_cap(oldest, reserve, idle_age, reserve_age, 0, 0)
+}
+
+/// Like [`next_due_with_idle`], also evicting `oldest` immediately (due at `0`) when a nonzero
+/// `idle_max_bytes` cap is exceeded by `surplus_bytes`.
+pub(crate) fn next_due_with_idle_and_cap<T: Copy>(
+    oldest: Option<(u64, T)>,
+    reserve: Option<(u64, T)>,
+    idle_age: u64,
+    reserve_age: u64,
+    surplus_bytes: u64,
+    idle_max_bytes: u64,
+) -> Option<(u64, T)> {
+    if idle_max_bytes > 0 && surplus_bytes > idle_max_bytes {
+        if let Some((_, memory)) = oldest {
+            return Some((0, memory));
+        }
+    }
     let surplus = oldest.map(|(since, memory)| (since.saturating_add(idle_age), memory));
     let reserve = (reserve.filter(|_| reserve_age > 0))
         .map(|(since, memory)| (since.saturating_add(reserve_age), memory));
@@ -1694,12 +1746,15 @@ impl Pool {
             return Rule::Free(retiring.memory);
         }
         let oldest = state.aging(class).0.first().copied();
+        let surplus_bytes = state.aging_surplus_bytes(class);
         let reserve = (state.reserve(class)).map(|reserve| (reserve.idle_since, reserve.memory));
-        match next_due_with_idle(
+        match next_due_with_idle_and_cap(
             oldest,
             reserve,
             self.footprint.idle_age_nanos,
             self.footprint.free_reserve_nanos,
+            surplus_bytes,
+            self.footprint.idle_max_bytes,
         ) {
             Some((due, memory)) if now >= due => Rule::Free(memory),
             Some((due, _)) => Rule::KeepUntil(due),
@@ -1927,6 +1982,19 @@ impl State {
             .collect();
         weighed.sort_unstable_by_key(|&(since, _)| since);
         (weighed, reserve.map_or(0, |reserve| reserve.len))
+    }
+
+    /// Total bytes of the class's idle allocations weighed as surplus (excluding its reserve).
+    fn aging_surplus_bytes(&self, class: MemoryClass) -> u64 {
+        let reserve = self.reserve(class);
+        (self.allocations[class.index()].iter())
+            .filter(|allocation| {
+                allocation.live == 0
+                    && !allocation.retiring
+                    && reserve.is_none_or(|reserve| reserve.memory != allocation.memory)
+            })
+            .map(|allocation| allocation.len)
+            .sum()
     }
 
     /// The class's reserve: its last idle unit allocation, not retiring, in the order the

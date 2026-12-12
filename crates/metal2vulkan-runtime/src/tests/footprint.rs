@@ -5,7 +5,10 @@
 //! the staging region only where the reserve is kept; and the texture blocks a set gives back. The
 //! values are parsed apart from the process's environment, so no test races another on it.
 
-use crate::memory::{first_asked, next_due, next_due_with_idle, Footprint, Internal, IDLE_AGE_NANOS};
+use crate::memory::{
+    first_asked, next_due, next_due_with_idle, next_due_with_idle_and_cap, Footprint, Internal,
+    IDLE_AGE_NANOS,
+};
 use crate::places::returns;
 use crate::staging::{Ring, REGION_LEN};
 
@@ -141,5 +144,40 @@ fn the_surplus_idle_age_defaults_to_250_ms_and_clamps_to_50_ms_through_60_s() {
         next_due_with_idle(Some((10 * MS, 's')), Some((0, 'r')), five_s, 2000 * MS),
         Some((2000 * MS, 'r')),
         "a shorter reserve age still fires before the longer surplus idle age"
+    );
+}
+
+#[test]
+fn the_surplus_idle_cap_parses_clamps_and_evicts_excess_immediately() {
+    let cap = |mib: Option<&str>| Footprint::parse_full(None, None, Some("2000"), mib).idle_max_bytes;
+    assert_eq!(Footprint::DEFAULT.idle_max_bytes, 0);
+    assert_eq!(cap(None), 0);
+    assert_eq!(cap(Some("0")), 0, "0 means unlimited");
+    assert_eq!(cap(Some("abc")), 0, "non-number counts as unset");
+    assert_eq!(cap(Some("96")), 96 * MIB);
+    assert_eq!(cap(Some("48")), 48 * MIB);
+    assert_eq!(cap(Some("99999")), 2048 * MIB, "clamps to 2048 MiB");
+
+    let two_s = 2000 * MS;
+    let max = 96 * MIB;
+    // At or below cap: waits for the configured idle age.
+    assert_eq!(
+        next_due_with_idle_and_cap(Some((10 * MS, 's')), Some((0, 'r')), two_s, 0, 96 * MIB, max),
+        Some((2010 * MS, 's'))
+    );
+    // Above cap: oldest surplus allocation is evicted immediately (due = 0), regardless of idle age.
+    assert_eq!(
+        next_due_with_idle_and_cap(Some((10 * MS, 's')), Some((0, 'r')), two_s, 0, 112 * MIB, max),
+        Some((0, 's'))
+    );
+    // Unlimited (cap == 0): even huge surplus still waits for idle age.
+    assert_eq!(
+        next_due_with_idle_and_cap(Some((10 * MS, 's')), Some((0, 'r')), two_s, 0, 580 * MIB, 0),
+        Some((2010 * MS, 's'))
+    );
+    // No surplus: cap does not evict the reserve early.
+    assert_eq!(
+        next_due_with_idle_and_cap(None, Some((5 * MS, 'r')), two_s, 1000 * MS, 128 * MIB, max),
+        Some((1005 * MS, 'r'))
     );
 }
