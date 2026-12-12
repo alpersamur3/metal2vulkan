@@ -3089,7 +3089,8 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
   as it is, under `PrecisionNote::PlaneSampleConversion`; a gather is Metal's texel at each of its
   footprint's four texels, exactly; a bicubic sample is refused (`Feature::TwoPlaneBicubic`), as is,
   by `Gap::YCbCrPlanes`, a device whose limits hold no set 2, shader-write usage, render-target
-  usage on formats other than `RGB8_444_2P`, a swizzle, a view and a copy of its bytes.
+  usage on formats other than `RGB8_444_2P` and `RGB8_420_2P`, a swizzle, a view and a copy of its
+  bytes.
   - `RGB8_444_2P` textures created with `RenderTarget` usage render through a lazily allocated
     private `R32G32B32A32_SFLOAT` backing image (16 bytes/texel, kept for the texture's lifetime,
     its sampled view placed in the luma texture's second set-1 element with no extra consumer
@@ -3099,6 +3100,14 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
     (G) and `RG8_UNORM` (B, R) using device float-to-UNORM conversion (`NMax`/`NMin` clamped to
     `[0, 1]`). In-pass reads of the underlying planes are refused (`Gap::Draw` of
     `AttachmentRead`).
+  - `RGB8_420_2P` textures with `RenderTarget` usage (the camera's capture asks for one with
+    `ShaderWrite | RenderTarget | PixelFormatView`, no `ShaderRead`) render the same way. The load
+    draw reads the chroma as Metal reads such a texture (the four nearest chroma texels weighted
+    9, 3, 3 and 1); the store is two draws, the luma at each texel and the chroma over the
+    half-size plane, each chroma texel the mean of its 2 x 2 texels of the backing image, a rule
+    of ours (Metal's is unmeasured). A pass that renders less than the whole texture loads it
+    first, whatever its load action, so that mean reads the planes' own texels past the render
+    area.
 - A texture of `RGB10A8_2P_XR10` over a `b3a8` surface's two planes (`Buffer::new_ycbcr_texture`)
   is the format's own image over the first plane, its colour words, and an `R8Unorm` texture over
   the second, its alpha bytes, whose view with its byte in every lane is the texture's element of

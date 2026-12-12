@@ -1076,4 +1076,168 @@ mod on_device {
             check(51, 153, 230);
         });
     }
+
+    /// Renders into an `RGB8_420_2P` texture made with the camera capture's usage
+    /// (`ShaderWrite | RenderTarget | PixelFormatView`, no `ShaderRead`), of an even and an odd
+    /// size: a `Clear` -> `Store` writes every luma byte and every chroma pair of the half-size
+    /// plane (bytes past the planes' rows untouched), a `Load` -> `Store` leaves varied luma and
+    /// uniform chroma as they were, and a second `Clear` overwrites the kept image of floats. A
+    /// descriptor of shader-write usage alone and a converted `YCBCR8_444_2P` render target stay
+    /// refused.
+    #[test]
+    fn every_device_renders_into_rgb8_420_2p_and_stores_both_planes() {
+        use crate::error::{Error, Gap, YCbCrPlanesGap};
+        each_device("ycbcr 420 render target", |name, _, device| {
+            if !device.core().translator.profile().second_planes() {
+                return;
+            }
+            let _grant = device
+                .grant_indices(IndexClass::Texture, 4096, 4)
+                .unwrap_or_else(|e| panic!("{name}: grant: {e}"));
+            let queue = device.new_command_queue(4).expect("queue");
+            let conversion = (crate::YCbCrRange::Full, crate::YCbCrMatrix::Bt601);
+            let (pitch, chroma_off, len) = (64u64, 2048u64, 4096u64);
+            let planes = [(0, pitch), (chroma_off, pitch)];
+            let block = device
+                .take_block(MemoryClass::Shared, len)
+                .unwrap_or_else(|e| panic!("{name}: block: {e}"));
+            let buffer = device
+                .new_buffer(block.id, 0, len, Some(0))
+                .unwrap_or_else(|e| panic!("{name}: buffer: {e}"));
+            let refused = |pf, usage, cause| {
+                let mut d = TextureDescriptor::new(TextureType::Type2D, pf, 16, 16);
+                d.usage = usage;
+                let made = buffer.new_ycbcr_texture(&d, Some(4096), planes, conversion);
+                assert!(
+                    matches!(made, Err(Error::Unsupported(Gap::YCbCrPlanes { cause: c, .. })) if c == cause),
+                    "{name}: {pf:?} of {usage:?} must be refused with {cause:?}: {:?}",
+                    made.err()
+                );
+            };
+            refused(
+                PixelFormat::RGB84202P,
+                TextureUsage::SHADER_WRITE,
+                YCbCrPlanesGap::ShaderWrite,
+            );
+            refused(
+                PixelFormat::YCBCR84442P,
+                TextureUsage::RENDER_TARGET,
+                YCbCrPlanesGap::RenderTarget,
+            );
+            for (at, (w, h)) in [(4096u32, (16u32, 16u32)), (4097, (15, 9))] {
+                let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
+                let ptr = buffer.contents().expect("shared contents").as_ptr();
+                // SAFETY: `buffer` is Shared and `len` bytes long; no GPU work is in flight.
+                unsafe { std::ptr::write_bytes(ptr, 0xEE, len as usize) };
+                let mut d = TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGB84202P, w, h);
+                d.usage = TextureUsage::SHADER_WRITE
+                    | TextureUsage::RENDER_TARGET
+                    | TextureUsage::PIXEL_FORMAT_VIEW;
+                let tex = buffer
+                    .new_ycbcr_texture(&d, Some(at), planes, conversion)
+                    .unwrap_or_else(|e| panic!("{name}: new_ycbcr_texture {w}x{h}: {e}"));
+                let bytes = || {
+                    // SAFETY: as above, and the GPU work `finished` waited for completed.
+                    unsafe { std::slice::from_raw_parts(ptr, len as usize) }.to_vec()
+                };
+                let run = |load: bool, clear: [f64; 3]| {
+                    let cb = queue.command_buffer().expect("cb");
+                    let mut pass = crate::RenderPassDescriptor::default();
+                    let color = &mut pass.color_attachments[0];
+                    color.texture = Some(tex.clone());
+                    color.store_action = crate::StoreAction::Store;
+                    match load {
+                        true => {
+                            color.load_action = crate::LoadAction::Load;
+                            // A sibling cleared attachment begins the rendering, so the pass
+                            // loads the planes and stores them back.
+                            let mut aux_d = TextureDescriptor::new(
+                                TextureType::Type2D,
+                                PixelFormat::RGBA8Unorm,
+                                w,
+                                h,
+                            );
+                            aux_d.usage = TextureUsage::RENDER_TARGET;
+                            aux_d.storage_mode = crate::StorageMode::Private;
+                            let aux = device.new_texture_for_views(&aux_d).expect("aux");
+                            let sibling = &mut pass.color_attachments[1];
+                            sibling.texture = Some(aux);
+                            sibling.load_action = crate::LoadAction::Clear;
+                            sibling.store_action = crate::StoreAction::DontCare;
+                        }
+                        false => {
+                            color.load_action = crate::LoadAction::Clear;
+                            color.clear_color =
+                                crate::ClearColor::new(clear[0], clear[1], clear[2], 1.0);
+                        }
+                    }
+                    let enc = cb
+                        .render_command_encoder(&pass)
+                        .unwrap_or_else(|e| panic!("{name}: {w}x{h} pass: {e}"));
+                    enc.end_encoding();
+                    cb.commit().expect("commit");
+                    finished(name, &cb);
+                    assert_eq!(cb.error(), None, "{name}: {w}x{h} pass error");
+                };
+                // Each luma byte and chroma pair against `luma(x, y)` and `(cb, cr)`, within one
+                // code; bytes past each row's texels keep the fill.
+                let check = |what: &str, luma: &dyn Fn(usize, usize) -> u8, cb: u8, cr: u8| {
+                    let got = bytes();
+                    for y in 0..h as usize {
+                        let row = y * pitch as usize;
+                        for x in 0..w as usize {
+                            let want = luma(x, y);
+                            assert!(
+                                got[row + x].abs_diff(want) <= 1,
+                                "{name}: {w}x{h} {what}: luma ({x},{y}) {} want {want}",
+                                got[row + x]
+                            );
+                        }
+                        assert_eq!(got[row + w as usize], 0xEE, "{name}: {w}x{h} {what}: past luma row {y}");
+                    }
+                    for y in 0..ch {
+                        let row = chroma_off as usize + y * pitch as usize;
+                        for x in 0..cw {
+                            let pair = (got[row + 2 * x], got[row + 2 * x + 1]);
+                            assert!(
+                                pair.0.abs_diff(cb) <= 1 && pair.1.abs_diff(cr) <= 1,
+                                "{name}: {w}x{h} {what}: chroma ({x},{y}) {pair:?} want ({cb}, {cr})"
+                            );
+                        }
+                        assert_eq!(got[row + 2 * cw], 0xEE, "{name}: {w}x{h} {what}: past chroma row {y}");
+                    }
+                    assert_eq!(
+                        got[chroma_off as usize + ch * pitch as usize],
+                        0xEE,
+                        "{name}: {w}x{h} {what}: past the chroma plane"
+                    );
+                };
+                run(false, [0.8, 0.4, 0.2]);
+                check("clear", &|_, _| 102, 51, 204);
+                // Varied luma, uniform chroma: the load's filter and the store's mean keep it.
+                let luma = |x: usize, y: usize| ((x * 11 + y * 13 + 7) % 256) as u8;
+                {
+                    // SAFETY: as above; no GPU work is in flight.
+                    let mem = unsafe { std::slice::from_raw_parts_mut(ptr, len as usize) };
+                    for y in 0..h as usize {
+                        for x in 0..w as usize {
+                            mem[y * pitch as usize + x] = luma(x, y);
+                        }
+                    }
+                    for y in 0..ch {
+                        for x in 0..cw {
+                            let at = chroma_off as usize + y * pitch as usize + 2 * x;
+                            mem[at] = 84;
+                            mem[at + 1] = 196;
+                        }
+                    }
+                }
+                run(true, [0.0; 3]);
+                check("load", &luma, 84, 196);
+                run(false, [0.2, 0.6, 0.9]);
+                check("second clear", &|_, _| 153, 230, 51);
+            }
+            println!("PROBE ycbcr-rt-420 {name}: RGB8_420_2P 16x16 and 15x9 clear, load, store");
+        });
+    }
 }

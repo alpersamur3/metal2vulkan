@@ -1110,48 +1110,72 @@ fn begin(
     descriptor: &RenderPassDescriptor,
 ) -> Result<(Pass, vk::CommandBuffer, Option<Lent<Buffer>>), Error> {
     let mut pass = Pass::check(&building.device, descriptor)?;
-    let ycbcr_load_pipe = match pass
+    // An `RGB8_420_2P` pass that renders less than the whole texture loads it first: its chroma
+    // store averages 2 x 2 texels of the image of floats, of which those past an odd render area
+    // hold only what a load put there.
+    let reach = pass.reach;
+    for t in pass.colors.iter_mut().flatten() {
+        if let Some(y) = &mut t.ycbcr {
+            if y.halved && y.store && reach != y.luma_att.extent {
+                y.load = true;
+            }
+        }
+    }
+    // Each YCbCr attachment's helper pipelines, made before anything is recorded.
+    for t in pass.colors.iter_mut().flatten() {
+        let Some(y) = &mut t.ycbcr else { continue };
+        use metal2vulkan::pipeline::YCbCrDraw;
+        let (load, store, chroma) = match y.halved {
+            true => (
+                YCbCrDraw::LoadRgb84202p,
+                YCbCrDraw::StoreRgb84202pLuma,
+                Some(YCbCrDraw::StoreRgb84202pChroma),
+            ),
+            false => (YCbCrDraw::LoadRgb84442p, YCbCrDraw::StoreRgb84442p, None),
+        };
+        if y.load {
+            y.load_pipe = core.own.ycbcr_draw(core, load)?;
+        }
+        if y.store {
+            y.store_pipe = core.own.ycbcr_draw(core, store)?;
+            if let Some(chroma) = chroma {
+                y.chroma_store = Some((core.own.ycbcr_draw(core, chroma)?, [0; 8]));
+            }
+        }
+    }
+    let ycbcr_loads = pass
         .colors
         .iter()
         .flatten()
-        .any(|t| t.ycbcr.as_ref().is_some_and(|y| y.load))
-    {
-        true => Some(
-            core.own
-                .ycbcr_draw(core, metal2vulkan::pipeline::YCbCrDraw::LoadRgb84442p)?,
-        ),
-        false => None,
-    };
-    let ycbcr_store_pipe = match pass
-        .colors
-        .iter()
-        .flatten()
-        .any(|t| t.ycbcr.as_ref().is_some_and(|y| y.store))
-    {
-        true => Some(
-            core.own
-                .ycbcr_draw(core, metal2vulkan::pipeline::YCbCrDraw::StoreRgb84442p)?,
-        ),
-        false => None,
-    };
+        .any(|t| t.ycbcr.as_ref().is_some_and(|y| y.load));
     // Without the loop, the pass renders through render pass objects (`crate::render_pass`).
     if !core.feedback_loop {
         pass.objects = Some(crate::render_pass::begun(core, &pass)?);
     }
     // Pre-allocate all YCbCr helper parameter blocks before any state marks or layout moves so a
     // ring allocation failure leaves the command buffer untouched.
+    // A block: the index the draw reads at, and for `RGB8_420_2P` the size of the image its
+    // neighbours are clamped to (the chroma plane's for the load, the image of floats' for the
+    // chroma store).
+    let block = |index: u32, [width, height]: [u32; 2]| {
+        let mut b = [0u8; 12];
+        b[0..4].copy_from_slice(&index.to_le_bytes());
+        b[4..8].copy_from_slice(&width.to_le_bytes());
+        b[8..12].copy_from_slice(&height.to_le_bytes());
+        b
+    };
     for t in pass.colors.iter_mut().flatten() {
         let luma_idx = t.texture.gpu_resource_id().index;
         let Some(y) = &mut t.ycbcr else { continue };
         if y.load {
-            let placed = building.write_ring_placed(&luma_idx.to_le_bytes())?;
+            let placed = building.write_ring_placed(&block(luma_idx, y.chroma_att.extent))?;
             y.load_push = placed.address.to_le_bytes();
         }
-        if let Some(store_pipe) = ycbcr_store_pipe {
-            if y.store {
-                let placed = building.write_ring_placed(&y.rt_index.to_le_bytes())?;
-                y.store_push = placed.address.to_le_bytes();
-                y.store_pipe = store_pipe;
+        if y.store {
+            let placed = building.write_ring_placed(&block(y.rt_index, y.luma_att.extent))?;
+            y.store_push = placed.address.to_le_bytes();
+            if let Some((_, push)) = &mut y.chroma_store {
+                *push = y.store_push;
             }
         }
     }
@@ -1234,7 +1258,7 @@ fn begin(
     let opens = building.opens_command_buffer();
     let command = building.ordered_command()?;
     // Bind set 2 before state marks and layout moves so nothing after this point can fail.
-    if ycbcr_load_pipe.is_some() {
+    if ycbcr_loads {
         // SAFETY: `command` is the current segment's, recording.
         unsafe { building.bind_planes(core, command, vk::PipelineBindPoint::GRAPHICS) }?;
     }
@@ -1341,7 +1365,7 @@ fn begin(
         }
         building.count(Metric::OtherBarriers);
     }
-    if let Some(pipeline) = ycbcr_load_pipe {
+    if ycbcr_loads {
         let sync = [vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
             .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
@@ -1366,7 +1390,7 @@ fn begin(
                     core,
                     building,
                     command,
-                    pipeline,
+                    y.load_pipe,
                     &y.load_push,
                     &atts,
                     t.attachment.extent,
@@ -5649,15 +5673,40 @@ impl RenderCommandEncoder {
                         );
                         building.count(Metric::OtherBarriers);
                     }
-                    record_ycbcr_draw(
-                        core,
-                        &mut building,
-                        self.command,
-                        y.store_pipe,
-                        &y.store_push,
-                        &atts,
-                        self.pass.reach,
-                    );
+                    match y.chroma_store {
+                        // `RGB8_420_2P`: the luma over the render area, then the chroma over
+                        // the chroma texels it covers, each 2 x 2 of the image of floats.
+                        Some((chroma_pipe, chroma_push)) => {
+                            let [width, height] = self.pass.reach;
+                            record_ycbcr_draw(
+                                core,
+                                &mut building,
+                                self.command,
+                                y.store_pipe,
+                                &y.store_push,
+                                &atts[..1],
+                                self.pass.reach,
+                            );
+                            record_ycbcr_draw(
+                                core,
+                                &mut building,
+                                self.command,
+                                chroma_pipe,
+                                &chroma_push,
+                                &atts[1..],
+                                [width.div_ceil(2), height.div_ceil(2)],
+                            );
+                        }
+                        None => record_ycbcr_draw(
+                            core,
+                            &mut building,
+                            self.command,
+                            y.store_pipe,
+                            &y.store_push,
+                            &atts,
+                            self.pass.reach,
+                        ),
+                    }
                     if !to_home.is_empty() {
                         device.cmd_pipeline_barrier2(
                             self.command,
