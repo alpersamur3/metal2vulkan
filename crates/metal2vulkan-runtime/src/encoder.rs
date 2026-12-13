@@ -1248,7 +1248,8 @@ impl ComputeCommandEncoder {
         let state = &pipeline.inner;
         let inner = &state.compiled;
         let max = inner.whole.interface.max_total_threads;
-        size_checked(&inner.whole.interface, size)?;
+        let direct = matches!(grid, Grid::Direct(..));
+        size_checked(&inner.whole.interface, &inner.form, direct, size)?;
         // A kernel that may reach a 4:2:2 texture through a handle runs its content for one while
         // one lives on the device, and so for a texture held in two planes: a change of either
         // decides the content again.
@@ -1820,14 +1821,22 @@ fn shared_writes<'a>(
 
 /// The length `set` gives threadgroup memory index `index`, 0 where it gives none.
 /// Metal's check of a dispatch's threadgroup `size` against a state's whole module `interface`,
-/// then the device's.
-pub(crate) fn size_checked(interface: &Interface, size: [u32; 3]) -> Result<(), Error> {
+/// then the device's, where the dispatch runs in workgroups of that size: a direct one (`direct`)
+/// of a kernel that does not observe its threadgroups ([`Form::Square`], [`Form::Tiled`]) runs in
+/// the runtime's own, of `GRID_TILE_THREADS`, whatever the size ([`choose`]).
+pub(crate) fn size_checked(
+    interface: &Interface,
+    form: &Form,
+    direct: bool,
+    size: [u32; 3],
+) -> Result<(), Error> {
     let max = interface.max_total_threads;
     let total = size.iter().map(|&axis| u64::from(axis)).product::<u64>();
     if total == 0 || total > u64::from(interface.metal_max_total_threads) {
         return Err(Error::Refused(Refusal::ThreadgroupSize { size, max }));
     }
-    if total > u64::from(max) {
+    let own_size = !direct || matches!(form, Form::Sized { .. });
+    if own_size && total > u64::from(max) {
         return Err(Error::Limit(Limit::ThreadgroupThreads { size, max }));
     }
     Ok(())

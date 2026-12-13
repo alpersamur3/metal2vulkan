@@ -2946,14 +2946,15 @@ impl Compiled {
         need: Need<'_>,
     ) -> Option<(&Kernel, Module, [u32; 3], Lengths)> {
         let interface = &self.whole.interface;
-        if size_checked(interface, size).is_err() || !interface.has_effects {
+        let direct = dispatch.direct(size);
+        if size_checked(interface, &self.form, direct.is_some(), size).is_err() || !interface.has_effects {
             return None;
         }
         if interface.imageblock.is_some() && imageblock_checked(set.imageblock).is_err() {
             return None;
         }
         let max = self.core.limits.max_shared_memory;
-        let (choice, module, kernel) = decide(self, dispatch.direct(size), size, max, need).ok()?;
+        let (choice, module, kernel) = decide(self, direct, size, max, need).ok()?;
         if (choice.direct).is_some_and(|(_, groups, _)| groups.contains(&0)) {
             return None;
         }

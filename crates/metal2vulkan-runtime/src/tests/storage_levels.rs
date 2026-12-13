@@ -292,6 +292,40 @@ declare i32 @air.get_num_mip_levels_texture_2d(ptr addrspace(1))
         });
     }
 
+    /// A kernel that does not observe its threadgroups, dispatched in threadgroups of 1,024
+    /// threads, Metal's most and past what a Mali takes (384), writes its grid on every device.
+    #[test]
+    fn every_device_runs_a_kernel_blind_to_its_threadgroups_at_metals_largest() {
+        let Some(library) = library(LEVEL_WRITE) else {
+            return;
+        };
+        each_device("storage_levels_large_groups", |name, _, device| {
+            let state = state(name, &device, &library);
+            let _grant = (device.grant_indices(IndexClass::Texture, 1, 1))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let texture = filled(name, &device, 1);
+            let queue = device.new_command_queue(1).expect("a queue");
+            let command_buffer = queue.command_buffer().expect("a command buffer");
+            let mut encoder = (command_buffer.compute_command_encoder(DispatchType::Serial))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let call = |result: Result<(), Error>| {
+                result.unwrap_or_else(|error| panic!("{name}: {error}"))
+            };
+            call(encoder.set_compute_pipeline_state(&state));
+            call(encoder.set_texture(Some(&texture), 0));
+            call(encoder.set_bytes(&1u32.to_le_bytes(), 0));
+            call(encoder.dispatch_threads([side(1), side(1), 1], [32, 32, 1]));
+            encoder.end_encoding();
+            command_buffer.commit().expect("a commit");
+            finished(name, &command_buffer);
+            assert_eq!(command_buffer.error(), None, "{name}");
+            holds(name, &texture, |level, x, y| match level {
+                1 => [x as f32, y as f32, 1.0, 1.0],
+                _ => fill(level, x, y),
+            });
+        });
+    }
+
     #[test]
     fn every_device_counts_the_dispatches_that_push_level_fields() {
         let (Some(writes), Some(counts)) = (library(LEVEL_WRITE), library(LEVEL_COUNT)) else {
