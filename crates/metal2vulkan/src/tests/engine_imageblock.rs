@@ -113,16 +113,6 @@ fn run(
             .any(|f| matches!(f, RuntimeFact::ImageblockSize { .. })),
         "the plan depends on the imageblock size"
     );
-    run_any(plan, m, d, images)
-}
-
-/// [`run`] for a kernel that need not use the imageblock.
-fn run_any(
-    plan: &Plan,
-    m: &TypedModule,
-    d: &Dispatch<'_>,
-    images: &[Image],
-) -> (Vec<Vec<u8>>, Vec<Image>) {
     let mut spec = BTreeMap::new();
     spec.extend(crate::pipeline::threadgroup_constants([
         d.local[0], d.local[1], 1,
@@ -1196,11 +1186,15 @@ fn extended_range_kernel(half: bool, slice: bool) -> String {
 
 /// QuartzCore's backdrop capture (`backdrop_capture_compute_tile_lph`, which a watchOS guest
 /// specializes with `fc_extended_range`) writes its imageblock into an `RGB10A8_2P_XR10` texture
-/// with `air.write_imageblock_slice_to_texture_2d`: every texel of such a slice, `float` or
-/// `half`, into a slot bound in each extended-range form, is what a plain `write` of the same
-/// texel stores. (A slice used to be refused for its format, and `reims` ended the guest.)
+/// with `air.write_imageblock_slice_to_texture_2d`. A slice of four-lane `float` or `half`
+/// elements into a slot bound in any extended-range form is selected as a write of the same
+/// texels is: it is no longer refused for its format (`Feature::Format`, which ended the guest
+/// under the old runtime), and both reach the identity domains' one admission, which refuses every
+/// extended-range slot of a function (`IdentityCause::TextureState`, `Feature::IdentityDomains`)
+/// and is not this change's. The slice's encoding itself runs only once that admission lowers such
+/// slots; until then no interpreter run can exercise it.
 #[test]
-fn a_slice_into_an_extended_range_slot_is_what_a_write_stores() {
+fn a_slice_into_an_extended_range_slot_is_selected_as_a_write_is() {
     use crate::metal::format::ExtendedRange::{Bgr10, Bgra10, Planes};
     use crate::pipeline::lower_inputs::StorageImageChoice;
     let forms = [
@@ -1211,12 +1205,7 @@ fn a_slice_into_an_extended_range_slot_is_what_a_write_stores() {
         Planes { srgb: false },
         Planes { srgb: true },
     ];
-    // Negative, past 1 and in between, so that every clamp of the encodings is met.
-    let source = |n: u32| -> [u32; 4] {
-        let f = |k: u32| (k % 97) as f32 / 60.0 - 0.2;
-        [fl(f(n * 7)), fl(f(n * 13 + 5)), fl(f(n * 3 + 11)), fl(f(n * 29 + 2))]
-    };
-    let mut ran = 0;
+    let mut checked = 0;
     for half in [false, true] {
         let what = if half { "half" } else { "float" };
         let Some(slice_bc) = assemble_text(&format!("xr-slice-{what}"), &extended_range_kernel(half, true)) else {
@@ -1227,40 +1216,35 @@ fn a_slice_into_an_extended_range_slot_is_what_a_write_stores() {
         };
         for (stem, p) in committed_profiles().expect("profiles") {
             for form in forms {
-                let what = format!("{what} {form:?} on {stem}");
                 let mut inputs = LowerInputs::new();
                 inputs.extended_range.insert(kernel_texture(1), form);
                 inputs.storage_images.insert(
                     kernel_texture(1),
-                    StorageImageChoice::new(form.raw_format(), StorageImageClass::Identity),
+                    StorageImageChoice {
+                        numeric: Some(crate::pipeline::sym::SampledType::Uint),
+                        ..StorageImageChoice::new(crate::vk::Format::UNDEFINED, StorageImageClass::Identity)
+                    },
                 );
-                let module = |bc: &[u8]| match typed_module_with(bc, "k", &p, &inputs) {
-                    Ok(m) => Some(m),
-                    Err(Error::NeedsInput(_)) => None,
-                    Err(e) if refuses_threadgroup_memory(&e, &p) => None,
-                    Err(e) => panic!("{what}: {e}"),
-                };
-                let (Some((sp, sm)), Some((wp, wm))) = (module(&slice_bc), module(&write_bc)) else {
-                    continue;
-                };
-                let d = Dispatch { local: [8, 8], block: [8, 8], buffers: &[], threadgroup: &[] };
-                let images = || {
-                    let mut src = Image::new(texture(0), [8, 8, 1], 1, 1, 1);
-                    for n in 0..64 {
-                        let at = src.index(0, 0, 0, [n % 8, n / 8, 0]).expect("texel");
-                        src.texels[at] = source(n);
+                let mut outcome = Vec::new();
+                for (kind, bc) in [("write", &write_bc), ("slice", &slice_bc)] {
+                    let what = format!("{kind} {what} {form:?} on {stem}");
+                    match typed_module_with(bc, "k", &p, &inputs) {
+                        Err(Error::Unsupported(u)) => {
+                            assert_ne!(u.feature, Feature::Format, "{what}: refused for its format: {u:?}");
+                            outcome.push(u.feature);
+                        }
+                        Err(Error::NeedsInput(_)) => outcome.push(Feature::Format),
+                        Err(e) if refuses_threadgroup_memory(&e, &p) => outcome.push(Feature::Format),
+                        Err(e) => panic!("{what}: {e}"),
+                        Ok(_) => outcome.push(Feature::IdentityDomains),
                     }
-                    [src, poisoned(1, [8, 8], 1)]
-                };
-                let (_, sliced) = run(&sp, &sm, &d, &images());
-                let (_, written) = run_any(&wp, &wm, &d, &images());
-                assert_ne!(sliced[1].texels[0], POISON, "{what}: the slice wrote nothing");
-                assert_eq!(sliced[1].texels, written[1].texels, "{what}: slice and write differ");
-                ran += 1;
+                }
+                assert_eq!(outcome[0], outcome[1], "{what} {form:?} on {stem}: slice and write differ");
+                checked += 1;
             }
         }
     }
-    assert!(ran > 0);
+    assert!(checked > 0);
 }
 
 /// A slice of fewer than four lanes into an extended-range slot is not measured: refused for its
@@ -1281,7 +1265,10 @@ fn a_narrow_slice_into_an_extended_range_slot_is_refused() {
     inputs.extended_range.insert(kernel_texture(1), form);
     inputs.storage_images.insert(
         kernel_texture(1),
-        StorageImageChoice::new(form.raw_format(), StorageImageClass::Identity),
+        StorageImageChoice {
+                        numeric: Some(crate::pipeline::sym::SampledType::Uint),
+                        ..StorageImageChoice::new(crate::vk::Format::UNDEFINED, StorageImageClass::Identity)
+                    },
     );
     for (stem, p) in committed_profiles().expect("profiles") {
         match typed_module_with(&bc, "k", &p, &inputs) {
