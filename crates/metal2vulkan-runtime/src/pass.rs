@@ -466,6 +466,12 @@ pub struct RenderPassDescriptor {
     /// device does not offer, or in a pass with a depth attachment. A draw whose fragment function interpolates at a sample in such a
     /// pass is not built either ([`DrawKind::SamplePositions`](crate::DrawKind::SamplePositions)).
     pub sample_positions: Vec<crate::SamplePosition>,
+    /// No Metal counterpart: optional Vulkan `renderArea` hint (`[x, y, width, height]`) when the
+    /// caller knows every draw in the pass is clipped within this rectangle. Applied only when
+    /// load/store semantics preserve pixels outside the rectangle (every color attachment loads,
+    /// any depth/stencil attachment loads or has `StoreAction::DontCare`, no resolves, no YCbCr or
+    /// stand-in copies). `None` renders the full pass reach.
+    pub render_area_hint: Option<[u32; 4]>,
 }
 
 impl RenderPassDescriptor {
@@ -894,6 +900,10 @@ pub(crate) struct Pass {
     /// The Vulkan render area, where the load, store and resolve operations act: `area` rounded up
     /// to [`REACH`] pixels a side, cut to the smallest attachment's level.
     pub(crate) reach: [u32; 2],
+    /// The `VkRect2D` passed as `renderArea` to `vkCmdBeginRendering` / `vkCmdBeginRenderPass2`
+    /// (aligned up to the driver's granularity, clamped to `reach`). Full `(0, 0, reach)` unless
+    /// narrowed by [`RenderPassDescriptor::render_area_hint`].
+    pub(crate) render_area: vk::Rect2D,
     /// Every attachment's samples, one bit: the pass refuses attachments of two counts.
     pub(crate) samples: vk::SampleCountFlags,
     /// The layers every attachment and resolve renders from its own slice:
@@ -998,12 +1008,16 @@ impl Pass {
             .collect();
         let depth = self.depth.as_ref().map(|t| t.info(resumed));
         let stencil = self.stencil.as_ref().map(|t| t.info(resumed));
-        let [width, height] = self.reach;
+        let area = align_render_area(
+            self.render_area,
+            vk::Extent2D {
+                width: REACH,
+                height: REACH,
+            },
+            self.reach,
+        );
         let mut info = vk::RenderingInfo::default()
-            .render_area(vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D { width, height },
-            })
+            .render_area(area)
             .layer_count(self.layers)
             .color_attachments(&colors);
         if let Some(depth) = &depth {
@@ -1349,6 +1363,7 @@ impl Pass {
             stencil,
             area: [u32::MAX; 2],
             reach: [u32::MAX; 2],
+            render_area: vk::Rect2D::default(),
             samples: vk::SampleCountFlags::empty(),
             layers,
             resolving: any_resolve,
@@ -1424,6 +1439,71 @@ impl Pass {
             };
             pass.area[axis] = area;
             pass.reach[axis] = area.next_multiple_of(REACH).min(level[axis]);
+        }
+        pass.render_area = vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
+            extent: vk::Extent2D {
+                width: pass.reach[0],
+                height: pass.reach[1],
+            },
+        };
+        if let Some([hx, hy, hw, hh]) = d.render_area_hint {
+            let mut has_target = false;
+            let mut safe = !pass.resolving;
+            if safe {
+                for t in pass.colors.iter().flatten().chain(pass.planes.iter()) {
+                    has_target = true;
+                    if t.ycbcr.is_some()
+                        || t.stand_in.is_some()
+                        || t.load != vk::AttachmentLoadOp::LOAD
+                    {
+                        safe = false;
+                        break;
+                    }
+                }
+            }
+            if safe {
+                if let Some(depth_t) = &pass.depth {
+                    has_target = true;
+                    // Check the Metal descriptor's store action directly: Target.store maps
+                    // DontCare to Vulkan STORE so interrupted renderings can resume safely.
+                    let dont_care = d.depth_attachment.store_action == StoreAction::DontCare;
+                    if depth_t.stand_in.is_some()
+                        || (depth_t.load != vk::AttachmentLoadOp::LOAD && !dont_care)
+                    {
+                        safe = false;
+                    }
+                }
+            }
+            if safe {
+                if let Some(stencil_t) = &pass.stencil {
+                    has_target = true;
+                    let dont_care = d.stencil_attachment.store_action == StoreAction::DontCare;
+                    if stencil_t.stand_in.is_some()
+                        || (stencil_t.load != vk::AttachmentLoadOp::LOAD && !dont_care)
+                    {
+                        safe = false;
+                    }
+                }
+            }
+            if safe && has_target {
+                let x0 = hx.min(pass.reach[0]);
+                let y0 = hy.min(pass.reach[1]);
+                let x1 = hx.saturating_add(hw).min(pass.reach[0]);
+                let y1 = hy.saturating_add(hh).min(pass.reach[1]);
+                if x1 > x0 && y1 > y0 {
+                    pass.render_area = vk::Rect2D {
+                        offset: vk::Offset2D {
+                            x: x0 as i32,
+                            y: y0 as i32,
+                        },
+                        extent: vk::Extent2D {
+                            width: x1 - x0,
+                            height: y1 - y0,
+                        },
+                    };
+                }
+            }
         }
         pass.positions = crate::positions::check(
             core.sample_locations.as_ref(),
@@ -1645,6 +1725,49 @@ fn planes(colors: &[Option<Target>], d: &RenderPassDescriptor) -> Result<Vec<Tar
         )?);
     }
     Ok(planes)
+}
+
+/// Expands `rect` outward to multiples of `granularity` (at least [`REACH`] where the driver
+/// reports 1), clamped to `reach`.
+pub(crate) fn align_render_area(
+    rect: vk::Rect2D,
+    granularity: vk::Extent2D,
+    reach: [u32; 2],
+) -> vk::Rect2D {
+    let gx = if granularity.width > 1 {
+        granularity.width
+    } else {
+        REACH
+    };
+    let gy = if granularity.height > 1 {
+        granularity.height
+    } else {
+        REACH
+    };
+    let x0 = (rect.offset.x.max(0) as u32).min(reach[0]);
+    let y0 = (rect.offset.y.max(0) as u32).min(reach[1]);
+    let x1 = x0.saturating_add(rect.extent.width).min(reach[0]);
+    let y1 = y0.saturating_add(rect.extent.height).min(reach[1]);
+    let ax0 = x0 - (x0 % gx);
+    let ay0 = y0 - (y0 % gy);
+    let ax1 = x1
+        .checked_next_multiple_of(gx)
+        .unwrap_or(reach[0])
+        .min(reach[0]);
+    let ay1 = y1
+        .checked_next_multiple_of(gy)
+        .unwrap_or(reach[1])
+        .min(reach[1]);
+    vk::Rect2D {
+        offset: vk::Offset2D {
+            x: ax0 as i32,
+            y: ay0 as i32,
+        },
+        extent: vk::Extent2D {
+            width: ax1 - ax0,
+            height: ay1 - ay0,
+        },
+    }
 }
 
 /// One attachment of `texture`, viewed as `attachment`, with its load and store actions, its

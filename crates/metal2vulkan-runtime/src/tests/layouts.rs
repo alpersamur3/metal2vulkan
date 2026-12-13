@@ -2024,4 +2024,209 @@ mod on_device {
             (device.release_block(block)).unwrap_or_else(|error| panic!("{name}: {error}"));
         });
     }
+
+    #[test]
+    fn align_render_area_expands_to_granularity_and_clamps() {
+        let rect = |x, y, width, height| vk::Rect2D {
+            offset: vk::Offset2D { x, y },
+            extent: vk::Extent2D { width, height },
+        };
+        let flat = |r: vk::Rect2D| [r.offset.x, r.offset.y, r.extent.width as i32, r.extent.height as i32];
+        // Driver reporting 1x1 falls back to 32x32 alignment.
+        assert_eq!(
+            flat(crate::pass::align_render_area(
+                rect(36, 40, 20, 24),
+                vk::Extent2D {
+                    width: 1,
+                    height: 1,
+                },
+                [128, 128],
+            )),
+            [32, 32, 32, 32],
+        );
+        // Driver granularity 64x16 expands outward and clamps to non-multiple reach.
+        assert_eq!(
+            flat(crate::pass::align_render_area(
+                rect(1155, 1050, 94, 25),
+                vk::Extent2D {
+                    width: 64,
+                    height: 16,
+                },
+                [2340, 1080],
+            )),
+            [1152, 1040, 128, 40],
+        );
+    }
+
+    /// `Pass::check` narrows `render_area` on Load+Store color with Clear+DontCare combined
+    /// depth/stencil (even though Vulkan stores DontCare for resume safety), and keeps full reach
+    /// whenever depth, stencil, or color clears with Store.
+    #[test]
+    fn render_area_hint_narrows_clear_dontcare_depth_stencil_and_guards_store() {
+        const W: u32 = 128;
+        const H: u32 = 128;
+        each_device("render_area_hint depth/stencil", |name, _, device| {
+            (device.grant_indices(crate::IndexClass::Texture, 4096, 1))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut color_desc =
+                TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, W, H);
+            color_desc.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+            color_desc.storage_mode = StorageMode::Private;
+            let color = device
+                .new_texture(&color_desc, Some(4096))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut ds_desc = TextureDescriptor::new(
+                TextureType::Type2D,
+                PixelFormat::Depth32FloatStencil8,
+                W,
+                H,
+            );
+            ds_desc.usage = TextureUsage::RENDER_TARGET;
+            ds_desc.storage_mode = StorageMode::Private;
+            let ds = device
+                .new_texture(&ds_desc, None)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+
+            let check_area = |color_load, depth_store, stencil_store| {
+                let mut desc = RenderPassDescriptor::default();
+                desc.color_attachments[0].texture = Some(color.clone());
+                desc.color_attachments[0].load_action = color_load;
+                desc.color_attachments[0].store_action = StoreAction::Store;
+                desc.depth_attachment.texture = Some(ds.clone());
+                desc.depth_attachment.load_action = LoadAction::Clear;
+                desc.depth_attachment.store_action = depth_store;
+                desc.stencil_attachment.texture = Some(ds.clone());
+                desc.stencil_attachment.load_action = LoadAction::Clear;
+                desc.stencil_attachment.store_action = stencil_store;
+                desc.render_area_hint = Some([36, 40, 20, 24]);
+                let pass = crate::pass::Pass::check(&device, &desc)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                let r = pass.render_area;
+                [r.offset.x, r.offset.y, r.extent.width as i32, r.extent.height as i32]
+            };
+
+            // Load+Store color + Clear+DontCare depth & stencil narrows to hint.
+            assert_eq!(
+                check_area(LoadAction::Load, StoreAction::DontCare, StoreAction::DontCare),
+                [36, 40, 20, 24],
+                "{name}: Clear+DontCare combined depth+stencil must qualify for narrowing"
+            );
+            // Clear+Store depth keeps full reach.
+            assert_eq!(
+                check_area(LoadAction::Load, StoreAction::Store, StoreAction::DontCare),
+                [0, 0, W as i32, H as i32],
+                "{name}: Clear+Store depth must keep full reach"
+            );
+            // Clear+Store stencil keeps full reach.
+            assert_eq!(
+                check_area(LoadAction::Load, StoreAction::DontCare, StoreAction::Store),
+                [0, 0, W as i32, H as i32],
+                "{name}: Clear+Store stencil must keep full reach"
+            );
+            // Clear+Store color keeps full reach even when depth & stencil are DontCare.
+            assert_eq!(
+                check_area(LoadAction::Clear, StoreAction::DontCare, StoreAction::DontCare),
+                [0, 0, W as i32, H as i32],
+                "{name}: Clear+Store color must keep full reach"
+            );
+        });
+    }
+
+    /// A narrowed `render_area_hint` preserves every pixel on a `Load + Store` pass, is ignored
+    /// when `LoadAction::Clear` is set (clearing the full attachment), and a full-extent 2D color
+    /// `Clear` transitions from `UNDEFINED` cleanly.
+    #[test]
+    fn render_area_hint_preserves_load_store_and_clear_uses_undefined() {
+        const W: u32 = 128;
+        const H: u32 = 128;
+        const ROW: u64 = W as u64 * 4;
+        each_device("render_area_hint and clear undefined", |name, _, device| {
+            (device.grant_indices(crate::IndexClass::Texture, 4096, 1))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let queue = device.new_command_queue(4).expect("a queue");
+            let mut desc = TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, W, H);
+            desc.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+            desc.storage_mode = StorageMode::Shared;
+            let target = device
+                .new_texture(&desc, Some(4096))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let whole = Region {
+                origin: [0; 3],
+                size: [W, H, 1],
+            };
+            // Seed a distinct pattern across all 128x128 pixels.
+            let mut pattern = vec![0u8; (ROW * u64::from(H)) as usize];
+            for y in 0..H {
+                for x in 0..W {
+                    let i = ((y * W + x) * 4) as usize;
+                    pattern[i] = (x & 0xff) as u8;
+                    pattern[i + 1] = (y & 0xff) as u8;
+                    pattern[i + 2] = 0x55;
+                    pattern[i + 3] = 0xff;
+                }
+            }
+            (target.replace_region(whole, 0, 0, HostBytes::from(&pattern[..]), ROW, 0))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+
+            // 1. Load + Store with narrowed render_area_hint preserves every pixel.
+            let cb1 = queue.command_buffer().expect("cb1");
+            let mut pass1 = RenderPassDescriptor::default();
+            pass1.color_attachments[0].texture = Some(target.clone());
+            pass1.color_attachments[0].load_action = LoadAction::Load;
+            pass1.color_attachments[0].store_action = StoreAction::Store;
+            pass1.render_area_hint = Some([36, 40, 20, 24]);
+            let enc1 = cb1
+                .render_command_encoder(&pass1)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            enc1.end_encoding();
+            cb1.commit().expect("commit cb1");
+            finished(name, &cb1);
+            assert_eq!(cb1.error(), None, "{name}: cb1");
+            let mut got = vec![0u8; pattern.len()];
+            (target.get_bytes(&mut got, ROW, 0, whole, 0, 0))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(got, pattern, "{name}: narrowed Load+Store kept all pixels");
+
+            // 2. Clear + Store with narrowed hint MUST ignore hint and clear all 128x128 pixels.
+            let cb2 = queue.command_buffer().expect("cb2");
+            let mut pass2 = RenderPassDescriptor::default();
+            pass2.color_attachments[0].texture = Some(target.clone());
+            pass2.color_attachments[0].load_action = LoadAction::Clear;
+            pass2.color_attachments[0].store_action = StoreAction::Store;
+            pass2.color_attachments[0].clear_color = ClearColor::new(1.0, 0.0, 0.0, 1.0);
+            pass2.render_area_hint = Some([36, 40, 20, 24]);
+            let enc2 = cb2
+                .render_command_encoder(&pass2)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            enc2.end_encoding();
+            cb2.commit().expect("commit cb2");
+            finished(name, &cb2);
+            assert_eq!(cb2.error(), None, "{name}: cb2");
+            (target.get_bytes(&mut got, ROW, 0, whole, 0, 0))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            for (px, chunk) in got.chunks_exact(4).enumerate() {
+                assert_eq!(chunk, [255, 0, 0, 255], "{name}: Clear pixel {px}");
+            }
+
+            // 3. Second full-extent Clear overwrites red with green cleanly.
+            let cb3 = queue.command_buffer().expect("cb3");
+            let mut pass3 = RenderPassDescriptor::default();
+            pass3.color_attachments[0].texture = Some(target.clone());
+            pass3.color_attachments[0].load_action = LoadAction::Clear;
+            pass3.color_attachments[0].store_action = StoreAction::Store;
+            pass3.color_attachments[0].clear_color = ClearColor::new(0.0, 1.0, 0.0, 1.0);
+            let enc3 = cb3
+                .render_command_encoder(&pass3)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            enc3.end_encoding();
+            cb3.commit().expect("commit cb3");
+            finished(name, &cb3);
+            assert_eq!(cb3.error(), None, "{name}: cb3");
+            (target.get_bytes(&mut got, ROW, 0, whole, 0, 0))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            for (px, chunk) in got.chunks_exact(4).enumerate() {
+                assert_eq!(chunk, [0, 255, 0, 255], "{name}: second Clear pixel {px}");
+            }
+        });
+    }
 }

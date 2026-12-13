@@ -360,11 +360,14 @@ impl Shape {
         // uses framebuffer-space stages by region.
         let pass = unsafe { core.device.create_render_pass2(&info, None) }
             .map_err(Error::vulkan("vkCreateRenderPass2"))?;
+        // SAFETY: `pass` is a valid render pass created on `core.device`.
+        let granularity = unsafe { core.device.get_render_area_granularity(pass) };
         core.counters.rise(Gauge::RenderPasses);
         Ok(Arc::new(Object {
             core: Arc::clone(core),
             pass,
             subpass: active,
+            granularity,
         }))
     }
 }
@@ -376,6 +379,7 @@ pub(crate) struct Object {
     core: Arc<Core>,
     pass: vk::RenderPass,
     subpass: u32,
+    granularity: vk::Extent2D,
 }
 
 impl Object {
@@ -705,14 +709,11 @@ impl Begun {
         contents: vk::SubpassContents,
     ) {
         let held = &self.held;
-        let [width, height] = pass.reach;
+        let area = crate::pass::align_render_area(pass.render_area, object.granularity, pass.reach);
         let info = vk::RenderPassBeginInfo::default()
             .render_pass(object.pass)
             .framebuffer(held.framebuffer.framebuffer)
-            .render_area(vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D { width, height },
-            })
+            .render_area(area)
             .clear_values(&self.clears);
         let contents = vk::SubpassBeginInfo::default().contents(contents);
         // SAFETY: as the caller states; the framebuffer was made with a render pass object
