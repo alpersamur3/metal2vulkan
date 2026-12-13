@@ -248,6 +248,8 @@ pub(crate) struct Building {
     pub(crate) last_draw_push: Option<Range<usize>>,
     gpu: Gpu,
     handlers: Handlers,
+    /// A failed secondary cannot be executed. endEncoding has no error return, so fail commit.
+    secondary_error: Option<vk::Result>,
     /// Whether the first command buffer began: the pair was taken, and where one was, the start
     /// timestamp recorded.
     started: bool,
@@ -542,6 +544,7 @@ impl CommandBuffer {
                             scheduled: Vec::new(),
                             completed: Vec::new(),
                         },
+                        secondary_error: None,
                         started: false,
                         stamps: None,
                         owed: None,
@@ -1165,6 +1168,12 @@ impl Building {
     /// layout in its last segment's end barrier, a command buffer begun for them where the
     /// segment has none, and the segment signals their semaphores.
     fn finish(&mut self) -> Result<(), Error> {
+        if let Some(result) = self.secondary_error {
+            return Err(Error::Vulkan {
+                call: "vkEndCommandBuffer",
+                result,
+            });
+        }
         if self.nothing_for_gpu() {
             return Ok(());
         }
@@ -1229,13 +1238,45 @@ impl Building {
             }
         }
         self.last().command = Some(command);
+        self.forget_bindings();
+        Ok(command)
+    }
+
+    /// Start a compatible secondary for a render pass with optional stores. Allocation
+    /// failure simply leaves the caller recording inline with the usual stores.
+    pub(crate) fn secondary(
+        &mut self,
+        inheritance: &vk::CommandBufferInheritanceInfo<'_>,
+    ) -> Option<vk::CommandBuffer> {
+        let recorder = self.gpu.recorder.as_mut()?;
+        let secondary = recorder
+            .secondary(&self.device.core().device, inheritance)
+            .ok()?;
+        self.forget_bindings();
+        Some(secondary)
+    }
+
+    /// The primary's bindings are undefined across vkCmdExecuteCommands.
+    pub(crate) fn end_secondary(&mut self, secondary: vk::CommandBuffer) -> bool {
+        self.forget_bindings();
+        // SAFETY: the encoder owns this recording and closes it exactly once.
+        match unsafe { self.device.core().device.end_command_buffer(secondary) } {
+            Ok(()) => true,
+            Err(result) => {
+                self.secondary_error.get_or_insert(result);
+                false
+            }
+        }
+    }
+
+    fn forget_bindings(&mut self) {
         self.bound = None;
         self.views.unbound();
         self.drawn = None;
         self.planes = [false; 2];
-        self.pushed = Pushed::default();
+        self.pushed.bytes.clear();
+        self.pushed.last_len = 0;
         self.vertex.clear();
-        Ok(command)
     }
 
     /// Ends the last segment's commands, if it has any, `moves` in its end barrier and `end`, the

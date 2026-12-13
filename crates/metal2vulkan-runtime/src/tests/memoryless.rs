@@ -44,6 +44,107 @@ mod on_device {
         d
     }
 
+    /// Two reads of a memoryless tag, then fold its value into the persistent output.
+    /// The second draw repeats the first with no state changes even across a restart.
+    #[test]
+    fn scratch_is_zero_at_begin_and_survives_rendering_interruptions() {
+        use crate::tests::draw::on_device::{
+            descriptor, examples, floats, library, read, readable, run, state, SIDE,
+        };
+        use crate::{
+            ColorAttachmentDescriptor, FunctionDescriptor, LoadAction, PrimitiveType,
+            RenderPassDescriptor, StageSource, StoreAction,
+        };
+        let dir = metal2vulkan_devtools::engine_dir();
+        let (Some(vertex), Some(tag), Some(fold)) = (
+            examples(),
+            library(&dir.join("mli_memoryless_step.ll")),
+            library(&dir.join("exf2_fetch_unwritten.ll")),
+        ) else {
+            return;
+        };
+        let format = PixelFormat::RGBA32Uint;
+        let pipeline = |fragment| {
+            let mut d = descriptor(&vertex, "colored_fragment", format);
+            d.fragment = Some(StageSource::Function(FunctionDescriptor::new(fragment)));
+            d.color_attachments[1] = Some(ColorAttachmentDescriptor::new(format));
+            d
+        };
+        let step = pipeline(tag.function("mli_tag_step").unwrap());
+        let fold = pipeline(fold.function("exf2_fetch_unwritten").unwrap());
+        each_device("memoryless_stores", |name, _, device| {
+            if device.core().feedback_loop {
+                return;
+            }
+            device.grant_indices(IndexClass::Texture, 4096, 2).unwrap();
+            let output = readable(&device, format, 1, 4096);
+            let mut td = TextureDescriptor::new(TextureType::Type2D, format, SIDE, SIDE);
+            td.usage = TextureUsage::RENDER_TARGET;
+            td.storage_mode = StorageMode::Memoryless;
+            let scratch = device.new_texture(&td, Some(4097)).unwrap();
+            let mut pass = RenderPassDescriptor::default();
+            pass.color_attachments[0].texture = Some(output.clone());
+            pass.color_attachments[1].texture = Some(scratch);
+            pass.color_attachments[1].store_action = StoreAction::DontCare;
+            let mut buffers = Buffers::new(&device);
+            let positions = buffers.of(&device, &floats(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]));
+            let colors = buffers.of(&device, &floats(&[0.0; 12]));
+            let step = state(name, &device, &step);
+            let fold = state(name, &device, &fold);
+            let queue = device.new_command_queue(4).unwrap();
+            for interrupts in [0, 1, 2, 0] {
+                let command = queue.command_buffer().unwrap();
+                let mut encoder = command.render_command_encoder(&pass).unwrap();
+                assert!(encoder.stores_deferred());
+                encoder.set_vertex_buffer(Some(&positions), 0, 0).unwrap();
+                encoder.set_vertex_buffer(Some(&colors), 0, 1).unwrap();
+                encoder.set_render_pipeline_state(&step).unwrap();
+                for i in 0..2 {
+                    encoder
+                        .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
+                        .unwrap();
+                    if i < interrupts {
+                        encoder.interrupt_for_test().unwrap();
+                        assert!(!encoder.stores_deferred());
+                    }
+                }
+                encoder.set_render_pipeline_state(&fold).unwrap();
+                encoder
+                    .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
+                    .unwrap();
+                encoder.end_encoding();
+                run(name, &command);
+                let pixel: Vec<_> = [2u32, 4, 6, 8]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect();
+                assert_eq!(
+                    read(&output, 16),
+                    pixel.repeat((SIDE * SIDE) as usize),
+                    "{name}: {interrupts} interruptions"
+                );
+            }
+            // A late store, an unknown action and a load must keep the original stores.
+            let command = queue.command_buffer().unwrap();
+            let mut encoder = command.render_command_encoder(&pass).unwrap();
+            encoder
+                .set_color_store_action(StoreAction::Store, 1)
+                .unwrap();
+            assert!(!encoder.stores_deferred());
+            encoder.end_encoding();
+            pass.color_attachments[1].store_action = StoreAction::Unknown;
+            let encoder = command.render_command_encoder(&pass).unwrap();
+            assert!(!encoder.stores_deferred());
+            encoder.end_encoding();
+            pass.color_attachments[1].store_action = StoreAction::DontCare;
+            pass.color_attachments[1].load_action = LoadAction::Load;
+            let encoder = command.render_command_encoder(&pass).unwrap();
+            assert!(!encoder.stores_deferred());
+            encoder.end_encoding();
+            run(name, &command);
+        });
+    }
+
     #[test]
     fn every_device_refuses_a_memoryless_texture_s_blits_and_views_and_runs_the_rest() {
         each_device("memoryless_refusals", |name, _, device| {

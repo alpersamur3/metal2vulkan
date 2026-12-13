@@ -133,6 +133,13 @@ impl Trace {
         });
     }
 
+    /// Colour slots whose final store changed to DONT_CARE, decided at encoder end.
+    pub(crate) fn discard(&mut self, mask: u32) {
+        if self.open && mask != 0 {
+            let _ = write!(self.spans.last_mut().unwrap().label, "~{mask:x}");
+        }
+    }
+
     pub(crate) fn interrupt(&mut self) {
         if self.open {
             self.spans.last_mut().unwrap().interrupts += 1;

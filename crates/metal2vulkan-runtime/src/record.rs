@@ -26,29 +26,61 @@ pub(crate) struct Recorder {
     pool: vk::CommandPool,
     buffers: Vec<vk::CommandBuffer>,
     used: usize,
+    secondary: Vec<vk::CommandBuffer>,
+    secondary_used: usize,
     pub(crate) hazards: Hazards,
 }
 
 impl Recorder {
     /// The next command buffer, begun for one submission.
     pub(crate) fn next(&mut self, device: &ash::Device) -> Result<vk::CommandBuffer, Error> {
-        if self.used == self.buffers.len() {
+        let begin = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        self.start(device, vk::CommandBufferLevel::PRIMARY, &begin)
+    }
+
+    /// A drawing subpass, allocated and reset with its primary.
+    pub(crate) fn secondary(
+        &mut self,
+        device: &ash::Device,
+        inheritance: &vk::CommandBufferInheritanceInfo<'_>,
+    ) -> Result<vk::CommandBuffer, Error> {
+        let begin = vk::CommandBufferBeginInfo::default()
+            .flags(
+                vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+                    | vk::CommandBufferUsageFlags::RENDER_PASS_CONTINUE,
+            )
+            .inheritance_info(inheritance);
+        self.start(device, vk::CommandBufferLevel::SECONDARY, &begin)
+    }
+
+    fn start(
+        &mut self,
+        device: &ash::Device,
+        level: vk::CommandBufferLevel,
+        begin: &vk::CommandBufferBeginInfo<'_>,
+    ) -> Result<vk::CommandBuffer, Error> {
+        let (buffers, used) = if level == vk::CommandBufferLevel::PRIMARY {
+            (&mut self.buffers, &mut self.used)
+        } else {
+            (&mut self.secondary, &mut self.secondary_used)
+        };
+        if *used == buffers.len() {
             let info = vk::CommandBufferAllocateInfo::default()
                 .command_pool(self.pool)
-                .level(vk::CommandBufferLevel::PRIMARY)
+                .level(level)
                 .command_buffer_count(1);
             // SAFETY: the pool is this recorder's, used by one thread at a time.
             let buffer = unsafe { device.allocate_command_buffers(&info) }
                 .map_err(Error::vulkan("vkAllocateCommandBuffers"))?[0];
-            self.buffers.push(buffer);
+            buffers.push(buffer);
         }
-        let buffer = self.buffers[self.used];
-        let begin = vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        let buffer = buffers[*used];
+        // A failed begin must not reuse an invalid buffer before the pool is reset.
+        *used += 1;
         // SAFETY: the buffer is in its initial state: allocated now or reset with its pool.
-        unsafe { device.begin_command_buffer(buffer, &begin) }
+        unsafe { device.begin_command_buffer(buffer, begin) }
             .map_err(Error::vulkan("vkBeginCommandBuffer"))?;
-        self.used += 1;
         Ok(buffer)
     }
 }
@@ -213,6 +245,8 @@ impl Recorders {
             pool,
             buffers: Vec::new(),
             used: 0,
+            secondary: Vec::new(),
+            secondary_used: 0,
             hazards: Hazards::default(),
         })
     }
@@ -239,6 +273,7 @@ impl Recorders {
         // the pool to be destroyed.
         let reset = unsafe { core.device.reset_command_pool(recorder.pool, flags) };
         recorder.used = 0;
+        recorder.secondary_used = 0;
         match warm {
             true => recorder.hazards.clear(),
             false => recorder.hazards = Hazards::default(),

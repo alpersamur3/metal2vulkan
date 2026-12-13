@@ -52,7 +52,7 @@
 use crate::counters::Gauge;
 use crate::device::{lock, Core};
 use crate::error::Error;
-use crate::pass::{Pass, Target};
+use crate::pass::{LoadAction, Pass, RenderPassDescriptor, StoreAction, Target};
 use crate::reaper::{Free, Job};
 use ash::vk;
 use metal2vulkan::pipeline::IN_PLACE_COLORS;
@@ -173,6 +173,18 @@ impl Shape {
             depth_stencil,
             depth_stencil_resolve: None,
         }
+    }
+
+    /// Store operations do not participate in render pass compatibility. Colour slots may
+    /// have holes, whereas attachment descriptions are packed.
+    pub(crate) fn discarding(&self, mask: u32) -> Shape {
+        let mut shape = self.clone();
+        for (i, at) in self.colors.iter().enumerate() {
+            if let Some(at) = at.filter(|_| mask & (1 << i) != 0) {
+                shape.attachments[at as usize].store = vk::AttachmentStoreOp::DONT_CARE;
+            }
+        }
+        shape
     }
 
     /// The same object with every attachment but a resolve's loaded: a pass's begin again after
@@ -558,6 +570,10 @@ impl Shape {
         (self.inputs.iter().flatten().enumerate()).all(|(at, input)| self.colors[at] == *input)
     }
 
+    pub(crate) fn stores(&self) -> Vec<vk::AttachmentStoreOp> {
+        self.attachments.iter().map(|a| a.store).collect()
+    }
+
     /// Each attachment's load and its stencil load.
     pub(crate) fn loads(&self) -> Vec<(vk::AttachmentLoadOp, vk::AttachmentLoadOp)> {
         (self.attachments.iter())
@@ -600,6 +616,8 @@ pub(crate) struct Begun {
 pub(crate) struct BegunHeld {
     begin: Arc<Object>,
     resume: Arc<Object>,
+    /// An uninterrupted pass may omit the final stores of these memoryless colours.
+    discard: Option<(Arc<Object>, u32)>,
     framebuffer: Arc<Framebuffer>,
 }
 
@@ -634,6 +652,59 @@ impl Begun {
             true => &held.resume,
             false => &held.begin,
         };
+        // SAFETY: the caller records inline commands in this rendering.
+        unsafe { self.begin_with(device, command, pass, object, vk::SubpassContents::INLINE) }
+    }
+
+    /// Record only the drawing subpass. Its pipeline and framebuffer are compatible with
+    /// either set of stores, so the choice can wait until the encoder ends or is interrupted.
+    pub(crate) fn inheritance(&self) -> Option<vk::CommandBufferInheritanceInfo<'static>> {
+        self.held.discard.as_ref()?;
+        Some(
+            vk::CommandBufferInheritanceInfo::default()
+                .render_pass(self.held.begin.pass)
+                .subpass(self.held.begin.subpass)
+                .framebuffer(self.held.framebuffer.framebuffer),
+        )
+    }
+
+    /// Begin the primary for the recorded drawing subpass. Return the omitted store mask.
+    ///
+    /// # Safety
+    /// As for begin. Only execute a secondary recorded with this pass's inheritance.
+    pub(crate) unsafe fn begin_secondary(
+        &self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        pass: &Pass,
+        final_store: bool,
+    ) -> u32 {
+        let (object, mask) = match &self.held.discard {
+            Some((object, mask)) if final_store => (object, *mask),
+            _ => (&self.held.begin, 0),
+        };
+        // SAFETY: the caller records only the matching secondary in the drawing subpass.
+        unsafe {
+            self.begin_with(
+                device,
+                command,
+                pass,
+                object,
+                vk::SubpassContents::SECONDARY_COMMAND_BUFFERS,
+            )
+        };
+        mask
+    }
+
+    unsafe fn begin_with(
+        &self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        pass: &Pass,
+        object: &Object,
+        contents: vk::SubpassContents,
+    ) {
+        let held = &self.held;
         let [width, height] = pass.reach;
         let info = vk::RenderPassBeginInfo::default()
             .render_pass(object.pass)
@@ -643,15 +714,64 @@ impl Begun {
                 extent: vk::Extent2D { width, height },
             })
             .clear_values(&self.clears);
-        let contents = vk::SubpassBeginInfo::default().contents(vk::SubpassContents::INLINE);
+        let contents = vk::SubpassBeginInfo::default().contents(contents);
         // SAFETY: as the caller states; the framebuffer was made with a render pass object
         // compatible with both, of the pass's views; the render area is the framebuffer's.
         unsafe {
-            device.cmd_begin_render_pass2(command, &info, &contents);
-            if object.subpass > 0 {
+            if object.subpass == 0 {
+                device.cmd_begin_render_pass2(command, &info, &contents);
+            } else {
+                let empty = vk::SubpassBeginInfo::default().contents(vk::SubpassContents::INLINE);
+                device.cmd_begin_render_pass2(command, &info, &empty);
                 device.cmd_next_subpass2(command, &contents, &vk::SubpassEndInfo::default());
             }
         }
+    }
+}
+
+/// Only simple colour passes with a persistent output and cleared memoryless scratch.
+/// Exclude visibility queries, late stores, internal copies, resolves and other planes. An
+/// interrupted encoder must retain even the scratch contents until the resumed draws finish.
+fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> u32 {
+    if pass.colors.len() < 2
+        || pass.samples != vk::SampleCountFlags::TYPE_1
+        || pass.layers != 1
+        || pass.resolving
+        || !pass.planes.is_empty()
+        || pass.depth.is_some()
+        || pass.stencil.is_some()
+        || desc.visibility_result_buffer.is_some()
+    {
+        return 0;
+    }
+    let mut stored = false;
+    let mut mask = 0;
+    for (i, target) in pass.colors.iter().enumerate() {
+        let Some(t) = target else { continue };
+        let a = &desc.color_attachments[i];
+        if t.stand_in.is_some()
+            || t.ycbcr.is_some()
+            || t.resolve.is_some()
+            || a.resolve_texture.is_some()
+        {
+            return 0;
+        }
+        match a.store_action {
+            StoreAction::Store => stored = true,
+            StoreAction::DontCare => {
+                if matches!(a.load_action, LoadAction::Clear | LoadAction::DontCare)
+                    && t.texture.descriptor().storage_mode == crate::StorageMode::Memoryless
+                {
+                    mask |= 1 << i;
+                }
+            }
+            _ => return 0,
+        }
+    }
+    if stored {
+        mask
+    } else {
+        0
     }
 }
 
@@ -701,7 +821,11 @@ fn color(t: &Target) -> Laid {
 /// What a pass's begins name, on `core`'s device without the feedback loop.
 ///
 /// Err: [`Error::Vulkan`] where a render pass object or a framebuffer cannot be made.
-pub(crate) fn begun(core: &Arc<Core>, pass: &Pass) -> Result<Begun, Error> {
+pub(crate) fn begun(
+    core: &Arc<Core>,
+    pass: &Pass,
+    desc: &RenderPassDescriptor,
+) -> Result<Begun, Error> {
     let passes = &core.render_passes;
     let mut laid: Vec<Laid> = Vec::new();
     let mut push = |l: Laid| {
@@ -818,6 +942,15 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass) -> Result<Begun, Error> {
         true => Arc::clone(&begin),
         false => kept.pass(core, &resumed)?,
     };
+    let mask = discardable(pass, desc);
+    let discard = if mask != 0 {
+        // This variant is optional. The regular pass is still valid if it cannot be made.
+        kept.pass(core, &shape.discarding(mask))
+            .ok()
+            .map(|object| (object, mask))
+    } else {
+        None
+    };
     drop(kept);
     let views: Vec<vk::ImageView> = laid.iter().map(|l| l.view).collect();
     let framebuffer = framebuffer(core, &resume, &views, pass)?;
@@ -825,6 +958,7 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass) -> Result<Begun, Error> {
         held: Arc::new(BegunHeld {
             begin,
             resume,
+            discard,
             framebuffer,
         }),
         clears: laid.iter().map(|l| l.clear).collect(),

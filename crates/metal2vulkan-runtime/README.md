@@ -2486,14 +2486,14 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
   Metal's on an Apple GPU holds none: Metal keeps its contents in tile memory for its render
   pass. No device the tests run on offers a lazily allocated memory type (lavapipe, the RX 550,
   the RX 7900 XTX, the Radeon 780M, the Iris Xe and the RTX 3090), and the runtime ends and
-  begins a rendering again inside a render encoder, so the attachment is stored at every end of a
-  rendering, as every attachment is, and its contents last the whole encoder, as Metal's do. Each
+  begins a rendering again inside a render encoder. Interruptions always store the attachment
+  to keep its contents for the whole encoder. The final store can be omitted (see below). Each
   memoryless texture alive holds its image's bytes. At 1920 x 1080, one sample and `RenderTarget`
   usage, `RG16Float` and `BGRA8Unorm` take 7.9 MiB (lavapipe) to 8.5 MiB (the RX 7900 XTX),
   `RGBA16Float` 15.8 MiB (lavapipe) to 16.9 MiB (the RTX 3090), and `Depth32Float_Stencil8`
   10.7 MiB (the RX 550) to 16.9 MiB (the RTX 3090); at 3840 x 2160 about four times as much
   (test `memoryless`, `every_device_holds_a_memoryless_texture_in_a_private_texture_s_bytes`).
-  A `Load` of one reads what it last held, where Metal's contents are undefined
+  A `Load` of one in a later encoder reads undefined contents
   (`MTLResource.h`: they do not persist) and an Apple M3 Max reads zeros, in a later render
   encoder and in its first (probe `memoryless_load_heap.m`). Plain Metal fails a command buffer whose draw or
   dispatch reads one through a texture slot its function uses, or that uses one as a resource,
@@ -6637,21 +6637,21 @@ cache is answered compile-required on both.
   for such a pass, decided by its descriptor). Two clears of the same kind carry no note yet: a
   `Depth16Unorm` depth clear, which Vulkan converts the same way, and a clear of a half-float or
   small-float colour channel, which the device narrows from `f32` by its own rounding.
-- A `DontCare` store action stores (`VK_ATTACHMENT_STORE_OP_STORE`), as `Store` does, and so
-  does an `Unknown` one. Vulkan fixes a rendering's store operation as the rendering begins, and
-  a pass may become several renderings: it ends its rendering before the encoder ends and begins
-  it again, loading what it stored, for commands the encoder meets after the pass begins (a
-  memory barrier after a draw that wrote memory, or a copy a draw needs first). So on a
-  tile-based GPU the runtime writes back attachments Metal lets a program discard. Not measured
-  on a tile-based phone GPU; no such device in the lab. Two replay streams of guest programs
-  begin 5.74 and 4.72 passes a frame with a `DontCare` store (6,401 of 80,906 passes over 1,115
-  frames, 7.9%, and 4,886 of 73,212 over 1,036 frames, 6.7%); each of those passes stores one
-  colour attachment and does not care about a second one or its stencil attachment. The form
-  that stores only what Metal keeps records each rendering into a secondary command buffer of
-  its own and records the rendering's begin as the rendering ends, when its store operations are
-  known; it would also take the late store action `RenderPassKind::LateStore` refuses. It is not
-  built while no tile-based phone GPU is in the lab, no measurement on one shows the write-back
-  as a cost, and no guest program is known to meet that refusal.
+- A `DontCare` or `Unknown` store normally stores (`VK_ATTACHMENT_STORE_OP_STORE`).
+  Vulkan fixes the store operation as a rendering begins, and one pass may become several
+  renderings. A memory barrier or a copy a draw needs can end the rendering early. The next
+  rendering loads the attachments that the previous one stored. On a tile-based GPU those
+  stores may write back attachments that Metal lets the program discard. Two replay streams
+  of guest programs begin 5.74 and 4.72 passes a frame with a `DontCare` store (6,401 of
+  80,906 passes over 1,115 frames, 7.9%, and 4,886 of 73,212 over 1,036 frames, 6.7%).
+  Each of those passes stores one colour attachment and does not care about a second one
+  or its stencil attachment.
+  The render pass object path can discard cleared `Memoryless` colour attachments with
+  `DontCare` stores next to a stored colour. The first drawing subpass records into a secondary
+  command buffer, so its compatible render pass can be chosen after recording. An interruption
+  forces the original stores and all resumed renderings stay inline. Visibility queries, depth,
+  stencil, multisample and layered rendering, resolves, extra planes, late stores and dynamic
+  rendering retain the original stores. The initial zero clear of a `DontCare` colour remains.
 - An attachment whose home layout is shader-read-only (a texture of shader-read and render-target
   usage) is moved to the attachment layout and back by every pass that renders into it. A pass
   that reads it through a texture moves the whole image to the feedback layout at its first

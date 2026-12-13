@@ -6,12 +6,12 @@
 //! level and layer with the identity swizzle, which the texture keeps. Its load actions are
 //! Vulkan's of the same name: `Load`, `Clear` and `DontCare`; a `Clear` of a unorm, snorm or sRGB
 //! attachment stores the device's conversion of the clear colour
-//! ([`PrecisionNote::DeviceColorConversion`], [`RenderPassDescriptor::precision_notes`]). Every
-//! store action the runtime builds stores: a pass may end its rendering before the encoder ends and
-//! begin it again, loading what it stored (a memory barrier after a draw that wrote memory, or a
-//! copy a draw needs first), so a `DontCare` store keeps the texels too, one of the outcomes Metal
-//! allows. An `Unknown` one, which the encoder sets later, stores too, as Vulkan fixes the store as
-//! the rendering begins: on a tile-based device that stores a target Metal would have discarded.
+//! ([`PrecisionNote::DeviceColorConversion`], [`RenderPassDescriptor::precision_notes`]).
+//! An encoder can interrupt a rendering to record a copy or a memory barrier. Such a rendering
+//! must store even `DontCare` attachments so a resume can load them. A colour pass with cleared
+//! memoryless scratch can defer its first begin until the encoder ends or interrupts
+//! (`crate::render_pass`). Only the uninterrupted case discards that scratch. Unknown and
+//! late store actions keep the conservative stores.
 //!
 //! A texture of a format the device samples but does not render, whose word's integer format it
 //! renders (`metal::format::WordAttachment`: `RGB9E5Float`, a packed 16-bit format, or an 8-bit
@@ -117,16 +117,15 @@ pub enum VisibilityResultType {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum StoreAction {
-    /// `MTLStoreActionDontCare`: the attachment's texels are undefined after the pass. The
-    /// runtime keeps them, `VK_ATTACHMENT_STORE_OP_STORE`: a pass that ends its rendering early
-    /// and begins it again loads what it stored.
+    /// `MTLStoreActionDontCare`: texels are undefined after the pass. The runtime may discard
+    /// memoryless colours when the encoder ends. It stores all colours across interruptions.
     DontCare,
     /// `MTLStoreActionStore`: the pass's texels are kept, `VK_ATTACHMENT_STORE_OP_STORE`.
     #[default]
     Store,
     /// `MTLStoreActionMultisampleResolve`: the pass resolves the attachment into its resolve
     /// texture as its rendering ends (the module's documentation), and keeps the multisample
-    /// texels too, `VK_ATTACHMENT_STORE_OP_STORE`, as `DontCare` does. Refused with no resolve
+    /// texels too, `VK_ATTACHMENT_STORE_OP_STORE`. Refused with no resolve
     /// texture, [`Refusal::ResolveTexture`].
     MultisampleResolve,
     /// `MTLStoreActionStoreAndMultisampleResolve`: the pass keeps the texels and resolves them, as
@@ -135,7 +134,7 @@ pub enum StoreAction {
     /// `MTLStoreActionUnknown`, left to the encoder to decide before it ends
     /// ([`RenderCommandEncoder::set_color_store_action`](crate::RenderCommandEncoder::set_color_store_action)
     /// and its depth and stencil siblings): `VK_ATTACHMENT_STORE_OP_STORE`, as Vulkan fixes the
-    /// store as the rendering begins. A `DontCare` set later keeps the texels, as `DontCare` does;
+    /// store as the rendering begins. A `DontCare` set later keeps the texels too;
     /// on a tile-based device this stores a target Metal would have discarded. Where the
     /// attachment names a resolve texture the rendering resolves into it, as Vulkan fixes the
     /// resolve as the rendering begins too: the encoder may then set only an action that resolves
@@ -1480,7 +1479,7 @@ pub(crate) fn mixes_linear(
     marked && (depth_or_stencil || unmarked)
 }
 
-/// The Vulkan load and store operations of Metal's `load` and `store` actions: the load one to
+/// The conservative Vulkan load and store operations of Metal's `load` and `store` actions: the load one to
 /// one, and `STORE` for `Store`, `DontCare` ([`StoreAction::DontCare`]), `Unknown`
 /// ([`StoreAction::Unknown`]) and the two that resolve, whose resolve is the attachment's
 /// ([`Target::info`]).

@@ -106,6 +106,25 @@ fn one_depth_and_stencil_attachment() {
 }
 
 #[test]
+fn optional_stores_only_change_the_selected_colour_descriptions() {
+    let mut form = form(&[A, NONE, B, A], 0, NONE, NONE);
+    form.samples = vk::SampleCountFlags::TYPE_1;
+    let store = vk::AttachmentStoreOp::STORE;
+    let skip = vk::AttachmentStoreOp::DONT_CARE;
+    for inputs in [false, true] {
+        let initial = Shape::of(&form, inputs);
+        let final_pass = initial.discarding(0b1100);
+        assert!(initial != final_pass);
+        assert!(initial.references() == final_pass.references());
+        assert!(initial.loads() == final_pass.loads());
+        assert!(initial.two_subpasses() == final_pass.two_subpasses());
+        assert!(initial.stores() == [store; 3]);
+        assert!(initial.resumed().stores() == [store; 3]);
+        assert!(final_pass.stores() == [store, skip, skip]);
+    }
+}
+
+#[test]
 fn the_begin_again_loads_everything() {
     for inputs in [false, true] {
         let shape = Shape::of(&form(&[A, B], 0, D, D), inputs);
