@@ -1313,9 +1313,24 @@ fn begin(
     building.overs_after(overs_after_direct(), false);
     building.count(Metric::Passes);
     let earlier = [memory_barrier(Reach::Commands)];
+    let full_area = pass.render_area.offset == vk::Offset2D { x: 0, y: 0 }
+        && [pass.render_area.extent.width, pass.render_area.extent.height] == pass.reach;
     let mut away: Vec<vk::ImageMemoryBarrier2> = (pass.targets())
         .filter(|t| t.moves())
-        .map(|t| t.barrier(t.attachment.home, t.layout))
+        .map(|t| {
+            let old = if full_area
+                && t.ycbcr.is_none()
+                && t.attachment.aspects == vk::ImageAspectFlags::COLOR
+                && t.load == vk::AttachmentLoadOp::CLEAR
+                && pass.reach == t.attachment.extent
+                && !t.attachment.volume
+            {
+                vk::ImageLayout::UNDEFINED
+            } else {
+                t.attachment.home
+            };
+            t.barrier(old, t.layout)
+        })
         .collect();
     if pass.resolving {
         away.extend(

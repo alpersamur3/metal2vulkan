@@ -2140,7 +2140,9 @@ mod on_device {
         const W: u32 = 128;
         const H: u32 = 128;
         const ROW: u64 = W as u64 * 4;
+        let _recording = Recording::start();
         each_device("render_area_hint and clear undefined", |name, _, device| {
+            let handle = device.core().device.handle();
             (device.grant_indices(crate::IndexClass::Texture, 4096, 1))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             let queue = device.new_command_queue(4).expect("a queue");
@@ -2187,7 +2189,9 @@ mod on_device {
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(got, pattern, "{name}: narrowed Load+Store kept all pixels");
 
-            // 2. Clear + Store with narrowed hint MUST ignore hint and clear all 128x128 pixels.
+            // 2. Clear + Store with narrowed hint MUST ignore hint and clear all 128x128 pixels
+            //    (while full-extent Clear transitions from UNDEFINED).
+            let before_clear = named(handle, target.image()).len();
             let cb2 = queue.command_buffer().expect("cb2");
             let mut pass2 = RenderPassDescriptor::default();
             pass2.color_attachments[0].texture = Some(target.clone());
@@ -2202,6 +2206,17 @@ mod on_device {
             cb2.commit().expect("commit cb2");
             finished(name, &cb2);
             assert_eq!(cb2.error(), None, "{name}: cb2");
+            let clear_olds: Vec<i32> = named(handle, target.image())
+                .into_iter()
+                .skip(before_clear)
+                .filter(|n| n.what == "a barrier's old layout")
+                .map(|n| n.layout.as_raw())
+                .collect();
+            assert_eq!(
+                clear_olds.first().copied(),
+                Some(vk::ImageLayout::UNDEFINED.as_raw()),
+                "{name}: full-extent color Clear away barrier must use UNDEFINED, got {clear_olds:?}"
+            );
             (target.get_bytes(&mut got, ROW, 0, whole, 0, 0))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             for (px, chunk) in got.chunks_exact(4).enumerate() {
