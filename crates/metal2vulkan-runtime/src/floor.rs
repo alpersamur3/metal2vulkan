@@ -642,14 +642,13 @@ pub(crate) const REQUIRED: &[Feature] = &[
     // A gather at an offset the shader computes, as Metal's `gather` takes one. Vulkan 1.4
     // requires it of every device.
     feature!(core.shader_image_gather_extended => ShaderImageGatherExtended),
-    // The translator's shaders: 8-, 16- and 64-bit integers, 8- and 16-bit values in buffers,
+    // The translator's shaders: 8-, 16- and 64-bit integers, 16-bit values in buffers,
     // scalar and std430 layout of buffer, uniform and push-constant blocks, and the Vulkan memory
     // model with device scope for atomics and barriers. Threadgroup memory is implicitly laid
     // out (plain arrays and scalars), which needs no feature.
     feature!(core.shader_int16 => ShaderInt16),
     feature!(vulkan12.shader_int8 => ShaderInt8),
     feature!(vulkan11.storage_buffer16_bit_access => StorageBuffer16BitAccess),
-    feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
     feature!(vulkan12.scalar_block_layout => ScalarBlockLayout),
     feature!(vulkan12.uniform_buffer_standard_layout => UniformBufferStandardLayout),
     feature!(vulkan12.vulkan_memory_model => VulkanMemoryModel),
@@ -792,6 +791,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     // reported; elsewhere the translator emits an in-shader bounds check.
     feature!(robustness2.robust_image_access2 => RobustImageAccess2),
     feature!(robustness2.null_descriptor => NullDescriptor),
+    // 8-bit values in storage buffers and device addresses: narrow 8-bit loads and stores where
+    // reported; elsewhere the translator lowers 8-bit buffer accesses to 32-bit word loads and
+    // masked atomic stores (Adreno 6xx under Turnip).
+    feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
 ];
 
 /// The feature device creation enables where the device reports it, for a render pipeline's logic

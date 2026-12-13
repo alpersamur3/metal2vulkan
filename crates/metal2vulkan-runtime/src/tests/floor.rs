@@ -96,7 +96,6 @@ pub(super) fn at_the_floor() -> Queried {
     features.core.shader_int16 = vk::TRUE;
     features.vulkan12.shader_int8 = vk::TRUE;
     features.vulkan11.storage_buffer16_bit_access = vk::TRUE;
-    features.vulkan12.storage_buffer8_bit_access = vk::TRUE;
     features.vulkan12.scalar_block_layout = vk::TRUE;
     features.vulkan12.uniform_buffer_standard_layout = vk::TRUE;
     features.vulkan12.vulkan_memory_model = vk::TRUE;
@@ -532,7 +531,7 @@ fn each_missing_feature_is_named() {
     const V13: &str = "VkPhysicalDeviceVulkan13Features";
     const CORE: &str = "VkPhysicalDeviceFeatures";
     type Clear = fn(&mut Features);
-    let cases: [(Clear, Missing); 58] = [
+    let cases: [(Clear, Missing); 57] = [
         (
             |f| f.vulkan12.buffer_device_address = vk::FALSE,
             feature(V12, "bufferDeviceAddress"),
@@ -640,10 +639,6 @@ fn each_missing_feature_is_named() {
         (
             |f| f.vulkan11.storage_buffer16_bit_access = vk::FALSE,
             feature(V11, "storageBuffer16BitAccess"),
-        ),
-        (
-            |f| f.vulkan12.storage_buffer8_bit_access = vk::FALSE,
-            feature(V12, "storageBuffer8BitAccess"),
         ),
         (
             |f| f.vulkan12.scalar_block_layout = vk::FALSE,
@@ -826,6 +821,36 @@ fn a_device_without_logic_operations_or_dual_source_blends_is_above_the_floor() 
     let enabled = crate::floor::shader_enables(&capabilities);
     assert!(enabled.features.contains(&VkFeature::LogicOp));
     assert!(enabled.features.contains(&VkFeature::DualSrcBlend));
+}
+
+/// An Adreno 6xx-shaped device under Turnip (lacking `storageBuffer8BitAccess`) is above the
+/// floor, with the feature left off so the translator lowers 8-bit buffer accesses to 32-bit
+/// word operations; reported, it is enabled and forwarded to the translator.
+#[test]
+fn a_device_without_storage_buffer_8bit_access_is_above_the_floor() {
+    use metal2vulkan::device::VkFeature;
+    let device = at_the_floor();
+    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+    assert_eq!(
+        capabilities.features.vulkan12.storage_buffer8_bit_access,
+        vk::FALSE
+    );
+    let enabled = crate::floor::shader_enables(&capabilities);
+    assert!(!enabled
+        .features
+        .contains(&VkFeature::StorageBuffer8BitAccess));
+    // Reported, it is enabled.
+    let mut with_8bit = at_the_floor();
+    with_8bit.features.vulkan12.storage_buffer8_bit_access = vk::TRUE;
+    let capabilities = decide(&with_8bit).unwrap_or_else(|below| panic!("{below}"));
+    assert_eq!(
+        capabilities.features.vulkan12.storage_buffer8_bit_access,
+        vk::TRUE
+    );
+    let enabled = crate::floor::shader_enables(&capabilities);
+    assert!(enabled
+        .features
+        .contains(&VkFeature::StorageBuffer8BitAccess));
 }
 
 #[test]
@@ -2089,7 +2114,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
 #[test]
 fn the_optional_features_decide_the_capabilities() {
     type Set = fn(&mut Features);
-    let cases: [(Set, &str); 10] = [
+    let cases: [(Set, &str); 11] = [
         (|f| f.vulkan12.shader_float16 = vk::TRUE, "float16"),
         (
             |f| f.core.shader_storage_image_read_without_format = vk::TRUE,
@@ -2127,6 +2152,10 @@ fn the_optional_features_decide_the_capabilities() {
             |f| f.robustness2.null_descriptor = vk::TRUE,
             "null_descriptor",
         ),
+        (
+            |f| f.vulkan12.storage_buffer8_bit_access = vk::TRUE,
+            "storage_buffer8_bit_access",
+        ),
     ];
     assert_eq!(
         cases.len(),
@@ -2156,6 +2185,10 @@ fn the_optional_features_decide_the_capabilities() {
             (
                 "null_descriptor",
                 capabilities.features.robustness2.null_descriptor == vk::TRUE,
+            ),
+            (
+                "storage_buffer8_bit_access",
+                capabilities.features.vulkan12.storage_buffer8_bit_access == vk::TRUE,
             ),
         ];
         for (name, value) in answers {

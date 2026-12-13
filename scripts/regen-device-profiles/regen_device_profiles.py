@@ -131,7 +131,7 @@ RUNTIME_FLOOR = {
             "shaderStorageTexelBufferArrayDynamicIndexing",
             "shaderUniformTexelBufferArrayNonUniformIndexing",
             "shaderStorageTexelBufferArrayNonUniformIndexing", "samplerMirrorClampToEdge",
-            "shaderInt8", "storageBuffer8BitAccess", "scalarBlockLayout",
+            "shaderInt8", "scalarBlockLayout",
             "uniformBufferStandardLayout", "vulkanMemoryModel", "vulkanMemoryModelDeviceScope",
             "shaderSubgroupExtendedTypes", "timelineSemaphore", "hostQueryReset",
             "shaderOutputLayer")},

@@ -1164,7 +1164,6 @@
           "shaderStorageTexelBufferArrayNonUniformIndexing": true,
           "samplerMirrorClampToEdge": true,
           "shaderInt8": true,
-          "storageBuffer8BitAccess": true,
           "scalarBlockLayout": true,
           "uniformBufferStandardLayout": true,
           "vulkanMemoryModel": true,
