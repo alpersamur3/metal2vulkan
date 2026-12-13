@@ -2264,7 +2264,11 @@ fn slice_cells_live<'c>(
             conv: s.texel.conv,
             lanes: 4,
         };
-        let texel = to_image(fb, &decl, (form, false), held)?;
+        // An extended-range texel's raw code, encoded as Metal writes it (`write`'s).
+        let texel = match s.extended {
+            Some(xr) => crate::lower::arith::extended_range::encode(fb, xr, held)?,
+            None => to_image(fb, &decl, (form, false), held)?,
+        };
         let ty = vec(fb, u, dims)?;
         let delta = if dims == 2 {
             fb.composite_construct(ty, &[x, y])?

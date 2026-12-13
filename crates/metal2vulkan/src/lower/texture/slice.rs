@@ -44,11 +44,17 @@
 //! class, at level 0, the write dropped through the null element, a narrower element as a slot's is
 //! (the texel does not depend on the member's format, so no binder check is needed). An integer
 //! element's class is the group's from another operation (no slot has a format input to give it).
+//!
+//! A static slot bound in an extended-range format (`LoweringInputs::extended_range`) holds
+//! Metal's raw codes in its raw format's image: a slice of four-lane `float` or `half` elements
+//! stores each texel's raw code as a `write` of that texel does
+//! ([`extended_range::encode`](crate::lower::arith::extended_range::encode)); any other element is
+//! `Unsupported{Format, NotImplemented}`.
 
 use crate::air::intrinsics::{Elem, TexRole, Texture};
 use crate::air::ir::{InstId, Value, ValueId};
 use crate::budget::Meter;
-use crate::error::{Error, ImageblockCause, RuntimeInput, Unsupported};
+use crate::error::{Error, Feature, ImageblockCause, RuntimeInput, Unsupported};
 use crate::lower::access::imageblock;
 use crate::lower::arith::legal::held_on;
 use crate::lower::arith::{FloatFmt, Form, Held};
@@ -88,6 +94,10 @@ pub struct Slice {
     /// The slot's storage class (`super::storage_class`): a converting one moves or encodes each
     /// texel's channels (`RotateArgb`'s rotation, `SrgbEncode`'s codes).
     pub class: StorageImageClass,
+    /// The slot's variant binds a texture of this extended-range format: each texel is encoded to
+    /// its raw code as a write encodes it
+    /// ([`extended_range::encode`](crate::lower::arith::extended_range::encode)).
+    pub extended: Option<crate::metal::format::ExtendedRange>,
     /// Every invocation of the workgroup writes a strided share of the cells, then a workgroup
     /// barrier (`super::cooperative`); else the writing invocation writes them all.
     pub cooperative: bool,
@@ -99,6 +109,11 @@ impl Slice {
             + if self.contained { 64 } else { 0 }
             + if self.guard { 48 } else { 0 }
             + super::emit::class_write_words(self.class)
+            + if self.extended.is_some() {
+                crate::lower::arith::extended_range::ENCODE_WORDS
+            } else {
+                0
+            }
             + if self.cooperative { 24 } else { 0 }
             + 320
     }
@@ -228,6 +243,17 @@ pub(super) fn select(
         ),
         _ => return Err(imageblocks()),
     };
+    // A slot bound in an extended-range format (`LoweringInputs::extended_range`) holds Metal's
+    // raw codes: a slice of whole `float` or `half` texels (the only parameter Metal binds such a
+    // texture to) is encoded as a write of the texel encodes it, as QuartzCore's backdrop capture
+    // writes its imageblock into a `RGB10A8_2P_XR10` target; a narrower element is not measured.
+    let extended = super::extended_range(cx, image)?;
+    if let Some(form) = extended {
+        if conv.is_none() || lanes != 4 {
+            return Err(Unsupported::not_implemented(Feature::Format).into());
+        }
+        cx.families.arith.converts(form);
+    }
     let bytes = lane_bytes * u32::from(lanes);
     // A tile function's slice of words its pass does not keep is unmeasured
     // (`access::tile::KeptCells`).
@@ -295,10 +321,11 @@ pub(super) fn select(
     if conv == TexelConv::F32 {
         super::half_storage_facts(cx, image, (class, true))?;
     }
-    if matches!(conv, TexelConv::F32 | TexelConv::F16) {
+    // An extended-range texel is encoded exactly, a `half` NaN as any other value, as a write's is.
+    if matches!(conv, TexelConv::F32 | TexelConv::F16) && extended.is_none() {
         super::norm_storage_facts(cx, image)?;
     }
-    if conv == TexelConv::F16 {
+    if conv == TexelConv::F16 && extended.is_none() {
         super::half_write_nans(cx, image)?;
     }
     mark(cx, image, |u| u.write = true);
@@ -326,6 +353,7 @@ pub(super) fn select(
         guard,
         contained: imageblock::contained(cx),
         class,
+        extended,
         cooperative,
     })))
 }

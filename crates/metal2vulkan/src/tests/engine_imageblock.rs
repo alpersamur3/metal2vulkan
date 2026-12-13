@@ -113,6 +113,16 @@ fn run(
             .any(|f| matches!(f, RuntimeFact::ImageblockSize { .. })),
         "the plan depends on the imageblock size"
     );
+    run_any(plan, m, d, images)
+}
+
+/// [`run`] for a kernel that need not use the imageblock.
+fn run_any(
+    plan: &Plan,
+    m: &TypedModule,
+    d: &Dispatch<'_>,
+    images: &[Image],
+) -> (Vec<Vec<u8>>, Vec<Image>) {
     let mut spec = BTreeMap::new();
     spec.extend(crate::pipeline::threadgroup_constants([
         d.local[0], d.local[1], 1,
@@ -1145,4 +1155,141 @@ fn a_cell_holds_the_widest_access_through_its_pointer() {
         }
     }
     assert!(ran > 0);
+}
+
+/// A kernel of one 8 x 8 threadgroup that reads texture 0 (`float`) at its `gid`, narrows it to
+/// `half` when `half`, and puts it in texture 1 (`texture2d<T, access::write>`) at `gid`: through
+/// an explicit imageblock of one four-lane cell per thread and the slice that thread 0 makes of
+/// the whole block when `slice`, else by a plain `write`.
+fn extended_range_kernel(half: bool, slice: bool) -> String {
+    let (texel, vec4, size, suffix) = if half {
+        ("half", "<4 x half>", 8, "v4f16")
+    } else {
+        ("float", "<4 x float>", 16, "v4f32")
+    };
+    let narrow = if half {
+        "  %v = fptrunc <4 x float> %f to <4 x half>\n"
+    } else {
+        "  %v = fadd <4 x float> %f, zeroinitializer\n"
+    };
+    let (args, put, meta, ids, tail) = if slice {
+        (
+            ", %\"struct.metal::_imageblock_base\" %img, <2 x i16> %lid, <2 x i32> %gid".to_string(),
+            format!("  %cell = call ptr addrspace(4) @air.imageblock_data(<2 x i16> %lid, i32 0, i16 0)\n  store {vec4} %v, ptr addrspace(4) %cell, align {size}\n  call void @air.wg.barrier(i32 8, i32 1)\n  %z = icmp eq <2 x i16> %lid, zeroinitializer\n  %first = call i1 @air.all.v2i1(<2 x i1> %z)\n  br i1 %first, label %write, label %done\nwrite:\n  %o = trunc <2 x i32> %gid to <2 x i16>\n  call void @air.write_imageblock_slice_to_texture_2d.i16.{suffix}(ptr addrspace(1) %w, ptr addrspace(4) %cell, i1 false, <2 x i16> zeroinitializer, <2 x i16> undef, <2 x i16> %o, i16 0, i1 false, i32 2)\n  br label %done\ndone:\n  ret void\n"),
+            format!("!5 = !{{i32 2, !\"air.imageblock\", !\"explicit\", !\"air.imageblock_data_size\", i32 {size}, !\"air.struct_type_info\", !8, !\"air.arg_type_align_size\", i32 {size}, !\"air.arg_type_name\", !\"imageblock<Cell, layout_explicit>\", !\"air.arg_name\", !\"img\"}}\n!6 = !{{i32 3, !\"air.thread_position_in_threadgroup\", !\"air.arg_type_name\", !\"ushort2\", !\"air.arg_name\", !\"lid\"}}\n!7 = !{{i32 4, !\"air.thread_position_in_grid\", !\"air.arg_type_name\", !\"uint2\", !\"air.arg_name\", !\"gid\"}}\n!8 = !{{i32 0, i32 {size}, i32 0, !\"{texel}4\", !\"color\"}}\n"),
+            "!3, !4, !5, !6, !7",
+            format!("declare ptr addrspace(4) @air.imageblock_data(<2 x i16>, i32, i16)\ndeclare void @air.wg.barrier(i32, i32)\ndeclare i1 @air.all.v2i1(<2 x i1>)\ndeclare void @air.write_imageblock_slice_to_texture_2d.i16.{suffix}(ptr addrspace(1), ptr addrspace(4), i1, <2 x i16>, <2 x i16>, <2 x i16>, i16, i1, i32)\n"),
+        )
+    } else {
+        (
+            ", <2 x i32> %gid".to_string(),
+            format!("  call void @air.write_texture_2d.{suffix}(ptr addrspace(1) %w, <2 x i32> %gid, {vec4} %v, i32 0, i32 2)\n  ret void\n"),
+            "!5 = !{i32 2, !\"air.thread_position_in_grid\", !\"air.arg_type_name\", !\"uint2\", !\"air.arg_name\", !\"gid\"}\n".to_string(),
+            "!3, !4, !5",
+            format!("declare void @air.write_texture_2d.{suffix}(ptr addrspace(1), <2 x i32>, {vec4}, i32, i32)\n"),
+        )
+    };
+    format!(
+        "%\"struct.metal::_imageblock_base\" = type {{ ptr addrspace(4) }}\n\ndefine void @k(ptr addrspace(1) %t, ptr addrspace(1) %w{args}) {{\nentry:\n  %rs = call ptr addrspace(2) @air.get_read_sampler()\n  %r = call {{ <4 x float>, i8 }} @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %rs, <2 x i32> %gid, <2 x i32> zeroinitializer, i32 0, i32 1)\n  %f = extractvalue {{ <4 x float>, i8 }} %r, 0\n{narrow}{put}}}\n\ndeclare ptr addrspace(2) @air.get_read_sampler()\ndeclare {{ <4 x float>, i8 }} @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)\n{tail}\n!air.kernel = !{{!0}}\n!0 = !{{ptr @k, !1, !2}}\n!1 = !{{}}\n!2 = !{{{ids}}}\n!3 = !{{i32 0, !\"air.texture\", !\"air.location_index\", i32 0, i32 1, !\"air.read\", !\"air.arg_type_name\", !\"texture2d<float, read>\", !\"air.arg_name\", !\"t\"}}\n!4 = !{{i32 1, !\"air.texture\", !\"air.location_index\", i32 1, i32 1, !\"air.write\", !\"air.arg_type_name\", !\"texture2d<{texel}, write>\", !\"air.arg_name\", !\"w\"}}\n{meta}"
+    )
+}
+
+/// QuartzCore's backdrop capture (`backdrop_capture_compute_tile_lph`, which a watchOS guest
+/// specializes with `fc_extended_range`) writes its imageblock into an `RGB10A8_2P_XR10` texture
+/// with `air.write_imageblock_slice_to_texture_2d`: every texel of such a slice, `float` or
+/// `half`, into a slot bound in each extended-range form, is what a plain `write` of the same
+/// texel stores. (A slice used to be refused for its format, and `reims` ended the guest.)
+#[test]
+fn a_slice_into_an_extended_range_slot_is_what_a_write_stores() {
+    use crate::metal::format::ExtendedRange::{Bgr10, Bgra10, Planes};
+    use crate::pipeline::lower_inputs::StorageImageChoice;
+    let forms = [
+        Bgr10 { srgb: false },
+        Bgr10 { srgb: true },
+        Bgra10 { srgb: false },
+        Bgra10 { srgb: true },
+        Planes { srgb: false },
+        Planes { srgb: true },
+    ];
+    // Negative, past 1 and in between, so that every clamp of the encodings is met.
+    let source = |n: u32| -> [u32; 4] {
+        let f = |k: u32| (k % 97) as f32 / 60.0 - 0.2;
+        [fl(f(n * 7)), fl(f(n * 13 + 5)), fl(f(n * 3 + 11)), fl(f(n * 29 + 2))]
+    };
+    let mut ran = 0;
+    for half in [false, true] {
+        let what = if half { "half" } else { "float" };
+        let Some(slice_bc) = assemble_text(&format!("xr-slice-{what}"), &extended_range_kernel(half, true)) else {
+            return;
+        };
+        let Some(write_bc) = assemble_text(&format!("xr-write-{what}"), &extended_range_kernel(half, false)) else {
+            return;
+        };
+        for (stem, p) in committed_profiles().expect("profiles") {
+            for form in forms {
+                let what = format!("{what} {form:?} on {stem}");
+                let mut inputs = LowerInputs::new();
+                inputs.extended_range.insert(kernel_texture(1), form);
+                inputs.storage_images.insert(
+                    kernel_texture(1),
+                    StorageImageChoice::new(form.raw_format(), StorageImageClass::Identity),
+                );
+                let module = |bc: &[u8]| match typed_module_with(bc, "k", &p, &inputs) {
+                    Ok(m) => Some(m),
+                    Err(Error::NeedsInput(_)) => None,
+                    Err(e) if refuses_threadgroup_memory(&e, &p) => None,
+                    Err(e) => panic!("{what}: {e}"),
+                };
+                let (Some((sp, sm)), Some((wp, wm))) = (module(&slice_bc), module(&write_bc)) else {
+                    continue;
+                };
+                let d = Dispatch { local: [8, 8], block: [8, 8], buffers: &[], threadgroup: &[] };
+                let images = || {
+                    let mut src = Image::new(texture(0), [8, 8, 1], 1, 1, 1);
+                    for n in 0..64 {
+                        let at = src.index(0, 0, 0, [n % 8, n / 8, 0]).expect("texel");
+                        src.texels[at] = source(n);
+                    }
+                    [src, poisoned(1, [8, 8], 1)]
+                };
+                let (_, sliced) = run(&sp, &sm, &d, &images());
+                let (_, written) = run_any(&wp, &wm, &d, &images());
+                assert_ne!(sliced[1].texels[0], POISON, "{what}: the slice wrote nothing");
+                assert_eq!(sliced[1].texels, written[1].texels, "{what}: slice and write differ");
+                ran += 1;
+            }
+        }
+    }
+    assert!(ran > 0);
+}
+
+/// A slice of fewer than four lanes into an extended-range slot is not measured: refused for its
+/// format, never lowered as a plain format's.
+#[test]
+fn a_narrow_slice_into_an_extended_range_slot_is_refused() {
+    use crate::metal::format::ExtendedRange::Bgr10;
+    use crate::pipeline::lower_inputs::StorageImageChoice;
+    let text = extended_range_kernel(true, true).replace(
+        "write_imageblock_slice_to_texture_2d.i16.v4f16",
+        "write_imageblock_slice_to_texture_2d.i16.v2f16",
+    );
+    let Some(bc) = assemble_text("xr-slice-narrow", &text) else {
+        return;
+    };
+    let form = Bgr10 { srgb: false };
+    let mut inputs = LowerInputs::new();
+    inputs.extended_range.insert(kernel_texture(1), form);
+    inputs.storage_images.insert(
+        kernel_texture(1),
+        StorageImageChoice::new(form.raw_format(), StorageImageClass::Identity),
+    );
+    for (stem, p) in committed_profiles().expect("profiles") {
+        match typed_module_with(&bc, "k", &p, &inputs) {
+            Err(Error::Unsupported(u)) => assert_eq!(u.feature, Feature::Format, "{stem}: {u:?}"),
+            Err(Error::NeedsInput(_)) => {}
+            Err(e) if refuses_threadgroup_memory(&e, &p) => {}
+            Err(e) => panic!("{stem}: {e}"),
+            Ok(_) => panic!("{stem}: a narrow extended-range slice is lowered"),
+        }
+    }
 }
