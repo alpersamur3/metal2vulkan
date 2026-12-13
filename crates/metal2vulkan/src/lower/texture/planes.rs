@@ -632,7 +632,14 @@ fn weights(fb: &mut FunctionBuilder<'_>, held: &Held, float: bool) -> BResult<[S
         let mut of_range = |range| -> BResult<SValue> {
             let mut of = |matrix| -> BResult<SValue> {
                 let c = coefficients(range, matrix);
-                let v = c.map(|(kb, kr)| bits(if blue { kb } else { kr }));
+                let v = [0, 1, 2].map(|lane| {
+                    let (kb, kr) = c[lane];
+                    let w = if blue { kb } else { kr };
+                    // Store positive magnitudes for the green lane on the integer path (subtracted
+                    // in `converted_codes`), avoiding negative-only 16-bit-range `i32` select trees
+                    // that Qualcomm's Adreno 830 compiler zero-extends from 16 bits in `OpIMul`.
+                    bits(if !float && lane == 1 { -w } else { w })
+                });
                 lanes(fb, elem, &v)
             };
             let bt601 = of(YCbCrMatrix::Bt601)?;
@@ -748,8 +755,10 @@ fn converted_codes(
     let cri = fb.composite_construct(iv3, &[cri; 3])?;
     let b = fb.binary(BinOp::IMul, kb, cbi)?;
     let r = fb.binary(BinOp::IMul, kr, cri)?;
-    let t = fb.binary(BinOp::IAdd, l, b)?;
-    let t = fb.binary(BinOp::IAdd, t, r)?;
+    let chroma = fb.binary(BinOp::IAdd, b, r)?;
+    let added = fb.binary(BinOp::IAdd, l, chroma)?;
+    let subbed = fb.binary(BinOp::ISub, l, chroma)?;
+    let t = fb.vector_shuffle(added, subbed, &[0, 4, 2])?;
     let half = lanes(fb, i, &[2048; 3])?;
     let t = fb.binary(BinOp::IAdd, t, half)?;
     let twelve = lanes(fb, i, &[12; 3])?;
