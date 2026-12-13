@@ -2586,6 +2586,16 @@ impl Building {
             if !push.is_empty() && self.push_needed(push) {
                 device.cmd_push_constants(command, core.layout, PUSH_STAGES, 0, push);
             }
+            if let Some(trace) = self.pass_trace() {
+                trace.dispatch(
+                    device,
+                    command,
+                    match *launch {
+                        Launch::Direct(groups) => Some(groups),
+                        Launch::Indirect(..) => None,
+                    },
+                );
+            }
             match *launch {
                 Launch::Direct(groups) => {
                     device.cmd_dispatch(command, groups[0], groups[1], groups[2]);
@@ -2594,6 +2604,9 @@ impl Building {
                     let (reached, at) = buffer.device_range();
                     device.cmd_dispatch_indirect(command, reached, at + offset);
                 }
+            }
+            if let Some(trace) = self.pass_trace() {
+                trace.end(device, command);
             }
         }
         Ok(())

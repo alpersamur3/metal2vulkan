@@ -1403,6 +1403,9 @@ fn begin(
             building.count(Metric::OtherBarriers);
         }
     }
+    if let Some(trace) = building.pass_trace() {
+        trace.render(device, command, &pass, descriptor);
+    }
     // SAFETY: the command buffer records outside any render pass and keeps each attachment's
     // texture until it retires; each attachment, and each stand-in, is in the layout the pass
     // names.
@@ -5467,6 +5470,9 @@ impl RenderCommandEncoder {
         // SAFETY: the command buffer is inside the pass's rendering, which nothing else records
         // into while the encoder holds it.
         unsafe { self.pass.end(&core.device, self.command) };
+        if let Some(trace) = building.pass_trace() {
+            trace.interrupt();
+        }
         building.count(Metric::RenderingInterrupts);
         let recorded = record(building, core);
         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
@@ -5524,6 +5530,9 @@ impl RenderCommandEncoder {
         unsafe {
             self.results.end(device, self.command);
             self.pass.end(device, self.command);
+        }
+        if let Some(trace) = building.pass_trace() {
+            trace.end(device, self.command);
         }
         self.copy_results(&mut building);
         if self.pass.resolving {

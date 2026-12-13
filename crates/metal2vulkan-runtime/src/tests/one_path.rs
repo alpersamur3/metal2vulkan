@@ -82,6 +82,11 @@ const ALLOWED: &[(&str, &str)] = &[
         "metal2vulkan-runtime/src/floor.rs",
         "*SMALL.get_or_init(|| std::env::var_os(\"M2V_SMALL_FLOOR\").is_some())",
     ),
+    // Diagnostics only: samples GPU timestamps without choosing a rendering path.
+    (
+        "metal2vulkan-runtime/src/pass_trace.rs",
+        "std::env::var(\"M2V_TRACE_PASSES\")",
+    ),
     // Unified memory, decided by Vulkan's device type alone (rule 2).
     (
         "metal2vulkan-runtime/src/device.rs",

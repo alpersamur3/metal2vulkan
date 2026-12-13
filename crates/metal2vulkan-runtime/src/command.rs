@@ -348,6 +348,7 @@ impl Pushed {
 
 /// What the GPU uses: the recorder, the segments, and the blocks kept until retirement.
 pub(crate) struct Gpu {
+    trace: Option<Box<crate::pass_trace::Trace>>,
     pub(crate) recorder: Option<Recorder>,
     pub(crate) segments: Vec<Segment>,
     /// Each heap's block the commands use (`useHeap:`), once: a block released meanwhile is
@@ -520,6 +521,7 @@ impl CommandBuffer {
                         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
                         last_draw_push: None,
                         gpu: Gpu {
+                            trace: None,
                             recorder: None,
                             segments: vec![Segment::default()],
                             blocks: Vec::new(),
@@ -824,13 +826,16 @@ impl CommandBuffer {
         (building.device.core().counters).add(&mut building.tally);
         let Building {
             device,
-            gpu,
+            mut gpu,
             handlers,
             stamps,
             presents,
             ..
         } = building;
         state.times.kernel_start = times::host_time();
+        if let Some(trace) = &mut gpu.trace {
+            trace.committed = state.times.kernel_start;
+        }
         state.stamps = stamps;
         // Its drawables are presented: the presentation engine's once it has run.
         for (drawable, _) in &presents {
@@ -1184,6 +1189,10 @@ impl Building {
         self.gpu.is_empty() && self.presents.is_empty()
     }
 
+    pub(crate) fn pass_trace(&mut self) -> Option<&mut crate::pass_trace::Trace> {
+        self.gpu.trace.as_deref_mut()
+    }
+
     /// Begins the last segment's command buffer. The command buffer's first takes its pair of
     /// timestamp queries from the device's pools and begins with the start timestamp, or, where
     /// it gets none, counts it untimed.
@@ -1212,6 +1221,7 @@ impl Building {
         let command = recorder.next(&core.device)?;
         if !self.started {
             self.started = true;
+            self.gpu.trace = crate::pass_trace::Trace::sample(&core.device);
             self.stamps = core.stamps.take(&core.device, &core.counters);
             match self.stamps {
                 Some(pair) => times::write_start(&core.device, command, pair.pool, pair.first),
@@ -2226,7 +2236,7 @@ pub(crate) fn retire(
     }
     // What was released while it was in flight may go (`crate::memory::Wait`).
     core.pool.ended();
-    let (stamps, stages) = {
+    let (stamps, scheduled, gpu_times) = {
         let mut state = lock(&inner.state);
         // One with nothing for the GPU, as Metal reports it: its start and end equal, at its
         // queue's previous command buffer's end or its own kernel end, whichever is later.
@@ -2244,8 +2254,8 @@ pub(crate) fn retire(
         // One whose submission was a copy-in it took counts no stages: the copy's GPU run is the
         // runtime's own (`Metrics::runtime_command_buffer_gpu_nanos`), and its handlers wait for
         // that run, not for a GPU end of its own.
-        let stages = (gpu_times.filter(|_| error.is_none() && !gpu.copy_in_only))
-            .map(|(start, end)| (state.times.kernel_end, start, end));
+        // A successful command can still have relative pass timings without calibration.
+        let scheduled = (error.is_none() && !gpu.copy_in_only).then_some(state.times.kernel_end);
         state.status = match error {
             Some(_) => CommandBufferStatus::Error,
             None => CommandBufferStatus::Completed,
@@ -2253,9 +2263,10 @@ pub(crate) fn retire(
         state.error = error;
         inner.queue.recent.retired(state.recent);
         inner.changed.notify_all();
-        (state.stamps.take(), stages)
+        (state.stamps.take(), scheduled, gpu_times)
     };
     let Gpu {
+        trace,
         recorder,
         segments,
         blocks,
@@ -2275,6 +2286,9 @@ pub(crate) fn retire(
     if let Some(recorder) = recorder {
         core.recorders.give_back(core, recorder);
     }
+    if let Some(trace) = trace {
+        trace.retire(core, scheduled, gpu_times, retiring);
+    }
     ring.give_back(core);
     drop((segments, blocks, images, fences, executed, render_passes));
     queries.give_back(core);
@@ -2289,7 +2303,7 @@ pub(crate) fn retire(
     // Its stages from its scheduling on, by the times it already holds and the host time its
     // handlers begin (`Metrics::scheduled_to_gpu_start` and the two after it): the part of the
     // first under the spans retired before it, and the steps of the last.
-    if let Some((scheduled, start, end)) = stages {
+    if let (Some(scheduled), Some((start, end))) = (scheduled, gpu_times) {
         let counters = &core.counters;
         counters.stage(Stage::ScheduledToGpuStart, start.saturating_sub(scheduled));
         counters.scheduled_behind(spans.covered(scheduled, start));
@@ -2341,6 +2355,7 @@ impl Drop for CbInner {
             }
             let core = device.core();
             let Gpu {
+                trace,
                 recorder,
                 mut kept,
                 ring,
@@ -2351,6 +2366,9 @@ impl Drop for CbInner {
             } = gpu;
             if let Some(recorder) = recorder {
                 core.recorders.give_back(core, recorder);
+            }
+            if let Some(trace) = trace {
+                trace.retire(core, None, None, 0);
             }
             ring.give_back(core);
             if let Some(pair) = stamps {
