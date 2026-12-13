@@ -87,6 +87,24 @@ const ALLOWED: &[(&str, &str)] = &[
         "metal2vulkan-runtime/src/device.rs",
         "properties.properties.device_type,",
     ),
+    (
+        "metal2vulkan-runtime/src/device.rs",
+        "if std::env::var_os(\"M2V_DUMP_SPIRV\").is_some() {",
+    ),
+    (
+        "metal2vulkan-runtime/src/device.rs",
+        "let driver_version = properties.properties.driver_version;",
+    ),
+    (
+        "metal2vulkan-runtime/src/device.rs",
+        "let driver_id = vulkan12.driver_id.as_raw();",
+    ),
+    (
+        "metal2vulkan-runtime/src/device.rs",
+        "\"metal2vulkan: device: driver_id={} driver_version=0x{:08x} feedback_loop={} tile_image_color_read={} raster_order={} adreno_two_subpasses={}\",",
+    ),
+    ("metal2vulkan-runtime/src/device.rs", "driver_id,"),
+    ("metal2vulkan-runtime/src/device.rs", "driver_version,"),
     // The stage cache's key: a stage kept on disk is read back only on the device and driver that
     // made it, as a Vulkan pipeline cache's header keeps its data to them.
     (
