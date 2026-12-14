@@ -85,6 +85,7 @@ use metal2vulkan::pipeline::{
 };
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// A sampled element's view and the layout its image is in whenever work samples it.
@@ -756,6 +757,8 @@ pub(crate) struct Arrays {
     /// Fallback zeroed views where `VK_EXT_robustness2::nullDescriptor` is absent.
     fallback: Option<NullFallback>,
     occupancy: Option<Mutex<Occupancy>>,
+    /// How many times an element of set 1 or set 2 was written ([`Arrays::writes`]).
+    writes: AtomicU64,
     pub(crate) grants: Mutex<Grants>,
     /// The sampler each sampler array's element at each index holds, plain, comparison and
     /// integer texture, as last written: a default, or a sampler the index's owner holds, so a
@@ -817,9 +820,24 @@ impl Arrays {
         Some((self.fallback?.occupancy_buffer, offset, bytes))
     }
 
-    /// Set 1, which each command buffer binds once, before its first pipeline.
+    /// Set 1, which each command buffer binds before its first pipeline, and again where the
+    /// device does not show a bound set's later writes (`Core::rebinds_arrays`).
     pub(crate) fn set(&self) -> vk::DescriptorSet {
         self.set
+    }
+
+    /// How many times an element of set 1 or set 2 was written. A command buffer on a device
+    /// that does not show a bound set's later writes to its commands (`Core::rebinds_arrays`)
+    /// keeps the count its bind of the sets saw, and binds them again before a draw or a dispatch
+    /// that finds another: every write counts after its `vkUpdateDescriptorSets` returned, so a
+    /// command recorded once a texture, a sampler or a level run is made finds its write counted.
+    pub(crate) fn writes(&self) -> u64 {
+        self.writes.load(Ordering::SeqCst)
+    }
+
+    /// An element of set 1 or set 2 was written ([`writes`](Self::writes)).
+    fn wrote(&self) {
+        self.writes.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The set layouts of every pipeline: set 0, then set 1.
@@ -952,6 +970,7 @@ impl Arrays {
             match (plane, planes) {
                 (Some(plane), Some(set)) => {
                     write_plane(device, set, index, plane);
+                    self.wrote();
                     self.set_live(
                         OCCUPANCY_SECOND_PLANE_WORD_BASE,
                         index,
@@ -1069,6 +1088,7 @@ impl Arrays {
         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
         // a null buffer view is a null descriptor under `nullDescriptor`.
         unsafe { device.update_descriptor_sets(&writes, &[]) };
+        self.wrote();
         if u_live {
             self.set_live(OCCUPANCY_UNIFORM_TEXEL_WORD_BASE, index, true);
         }
@@ -1157,6 +1177,7 @@ impl Arrays {
                     ),
                 )
             };
+            self.wrote();
         }
     }
 
@@ -1230,6 +1251,7 @@ impl Arrays {
         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
         // a null image view is a null descriptor under `nullDescriptor`.
         unsafe { device.update_descriptor_sets(&writes[..count], &[]) };
+        self.wrote();
         if sampled_live {
             self.set_live(OCCUPANCY_SAMPLED_WORD_BASE, index, true);
         }
@@ -1264,6 +1286,7 @@ impl Arrays {
         // update-unused-while-pending, the element is the index's owner's alone, and a null image
         // view is a null descriptor under `nullDescriptor`.
         unsafe { device.update_descriptor_sets(&[write], &[]) };
+        self.wrote();
         if live {
             self.set_live(OCCUPANCY_SAMPLED_WORD_BASE, index + TEXTURES, true);
         }
@@ -1510,6 +1533,7 @@ impl Arrays {
         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
         // a null image view is a null descriptor under `nullDescriptor`.
         unsafe { device.update_descriptor_sets(&[write], &[]) };
+        self.wrote();
         if let Some(bits) = &self.occupancy {
             let mut bits = lock(bits);
             for (i, &view) in views.iter().enumerate() {
@@ -1573,6 +1597,7 @@ impl Arrays {
         // SAFETY: the caller's contract; the bindings are update-after-bind and
         // update-unused-while-pending, so elements of other owners may be written meanwhile.
         unsafe { device.update_descriptor_sets(&writes, &[]) };
+        self.wrote();
     }
 
     /// Destroys set 1.
@@ -1777,6 +1802,7 @@ impl Made {
             plain,
             compare,
             fallback: self.fallback,
+            writes: AtomicU64::new(0),
             grants: Mutex::new(Grants::new()),
             samplers: Mutex::new(
                 vec![[plain, compare, plain]; SAMPLER_ELEMENTS as usize].into_boxed_slice(),

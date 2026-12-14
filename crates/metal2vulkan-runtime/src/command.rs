@@ -280,6 +280,14 @@ pub(crate) struct Building {
     /// Whether the current segment's command buffer has set 2, the second-plane array, bound at
     /// the compute and at the graphics bind point ([`bind_planes`](Self::bind_planes)).
     planes: [bool; 2],
+    /// The count of the arrays' writes (`Arrays::writes`) as the current segment's command
+    /// buffer last bound set 1 at the compute and at the graphics bind point, on a device that
+    /// binds the sets again after a write (`Core::rebinds_arrays`).
+    arrays_at: [u64; 2],
+    /// The same count as it last bound set 2 at each bind point
+    /// ([`bind_planes`](Self::bind_planes)): its own, so that a bind of one set leaves the
+    /// other's owed.
+    planes_at: [u64; 2],
     /// The push constant bytes the current segment's command buffer holds.
     pushed: Pushed,
     /// The current segment wrote memory the host may read: its end barrier reaches the host.
@@ -554,6 +562,8 @@ impl CommandBuffer {
                         views: crate::bound::Held::default(),
                         drawn: None,
                         planes: [false; 2],
+                        arrays_at: [0; 2],
+                        planes_at: [0; 2],
                         pushed: Pushed::default(),
                         host_written: false,
                         vertex: Vec::new(),
@@ -1614,7 +1624,7 @@ impl Building {
         // SAFETY: by the caller; the layout and set 1 are the device's, set 1 of that layout and
         // update-after-bind.
         unsafe {
-            if self.bound.is_none() {
+            if self.bound.is_none() | self.arrays_written(core, 0) {
                 core.device.cmd_bind_descriptor_sets(
                     command,
                     vk::PipelineBindPoint::COMPUTE,
@@ -1656,7 +1666,12 @@ impl Building {
         point: vk::PipelineBindPoint,
     ) -> Result<bool, Error> {
         let at = usize::from(point == vk::PipelineBindPoint::GRAPHICS);
-        if self.planes[at] {
+        // Bound again where an element was written since it was bound here, on a device whose
+        // commands do not see the write (`Core::rebinds_arrays`). The count is read before the
+        // bind is recorded, so a write beside the bind is found again.
+        let writes = core.arrays.writes();
+        let written = core.rebinds_arrays && self.planes_at[at] != writes;
+        if self.planes[at] && !written {
             return Ok(false);
         }
         // SAFETY: the device is the set's.
@@ -1673,6 +1688,7 @@ impl Building {
             (core.device).cmd_bind_descriptor_sets(command, point, layout, 2, &[set], &[]);
         }
         self.planes[at] = true;
+        self.planes_at[at] = writes;
         Ok(true)
     }
 
@@ -1712,11 +1728,28 @@ impl Building {
         Ok(())
     }
 
+    /// Whether the arrays' elements were written since the current segment's command buffer bound
+    /// set 1 at the compute (`at` 0) or the graphics (`at` 1) bind point, on a device whose
+    /// commands do not see such a write (`Core::rebinds_arrays`): the caller binds set 1 there
+    /// again. Set 2 keeps a count of its own ([`bind_planes`](Self::bind_planes)). It keeps the
+    /// count it found, read before the bind is recorded, so a write beside the bind is found
+    /// again. False on every other device.
+    fn arrays_written(&mut self, core: &Core, at: usize) -> bool {
+        if !core.rebinds_arrays {
+            return false;
+        }
+        let writes = core.arrays.writes();
+        let written = self.arrays_at[at] != writes;
+        self.arrays_at[at] = writes;
+        written
+    }
+
     /// Whether the graphics pipeline `pipeline` needs binding in the current command buffer, and
-    /// whether it is the command buffer's first, before which set 1 is bound at the graphics bind
-    /// point; it is bound from now.
-    pub(crate) fn bind_graphics(&mut self, pipeline: vk::Pipeline) -> (bool, bool) {
-        let first = self.drawn.is_none();
+    /// whether set 1 is bound at the graphics bind point before it: before the command buffer's
+    /// first, and before one recorded after the arrays were written where the device's commands
+    /// do not see the write ([`arrays_written`](Self::arrays_written)); it is bound from now.
+    pub(crate) fn bind_graphics(&mut self, core: &Core, pipeline: vk::Pipeline) -> (bool, bool) {
+        let first = self.drawn.is_none() | self.arrays_written(core, 1);
         let needed = self.drawn != Some(pipeline);
         self.drawn = Some(pipeline);
         (needed, first)

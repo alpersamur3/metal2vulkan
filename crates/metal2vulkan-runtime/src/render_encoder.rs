@@ -1486,7 +1486,7 @@ unsafe fn record_ycbcr_draw(
         .render_area(area)
         .layer_count(1)
         .color_attachments(attachments);
-    let (bind, first) = building.bind_graphics(pipeline);
+    let (bind, first) = building.bind_graphics(core, pipeline);
     // SAFETY: caller's contract.
     unsafe {
         device.cmd_begin_rendering(command, &info);
@@ -4263,7 +4263,7 @@ impl RenderCommandEncoder {
         }
         self.wrote |= writes_memory;
         (self.drew, self.pass_drew) = (true, true);
-        let (bind, first) = building.bind_graphics(pipeline);
+        let (bind, first) = building.bind_graphics(&self.core, pipeline);
         // Set 2 before the first draw of the command buffer whose pipeline reads it.
         if planes {
             let point = vk::PipelineBindPoint::GRAPHICS;
