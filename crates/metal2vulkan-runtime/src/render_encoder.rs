@@ -871,6 +871,11 @@ pub struct RenderCommandEncoder {
     /// The command buffer the pass records into, initially a secondary for optional stores.
     command: vk::CommandBuffer,
     deferred: Option<Deferred>,
+    /// Whether `Pass::begin` (or a deferred secondary pass) has opened the Vulkan rendering.
+    /// Kept false for inline passes until the first draw (or `end`), so pre-draw barriers,
+    /// shadow copies, feedback layout moves and alias moves run before the first begin with no
+    /// empty render-pass interruption.
+    pass_open: bool,
     /// The vertex function's argument tables, then the fragment function's, then a mesh state's
     /// object function's and mesh function's ([`crate::render::OBJECT`], [`crate::render::MESH`]).
     tables: [Tables; TABLES],
@@ -1035,12 +1040,14 @@ impl CommandBuffer {
                     positions: pass.positions.is_some(),
                     ..Raster::default()
                 };
+                let pass_open = deferred.is_some();
                 Ok(RenderCommandEncoder {
                     command_buffer: self.clone(),
                     core,
                     building: Some(building),
                     command,
                     deferred,
+                    pass_open,
                     tables: std::array::from_fn(|_| Tables::new()),
                     pipeline: None,
                     base: None,
@@ -1457,10 +1464,8 @@ fn begin(
             visibility,
         });
     }
-    // SAFETY: the command buffer records outside any render pass and keeps each attachment's
-    // texture until it retires; each attachment, and each stand-in, is in the layout the pass
-    // names.
-    unsafe { pass.begin(device, command, false) };
+    // Inline passes defer `Pass::begin` until the first draw (or `end`), so draw-1 shadow copies,
+    // feedback layout moves, alias moves and over-buffer copies run before the rendering opens.
     Ok(Recording {
         pass,
         command,
@@ -2541,6 +2546,9 @@ impl RenderCommandEncoder {
         offset: u64,
     ) -> Result<(), Error> {
         if mode == VisibilityResultMode::Disabled {
+            if self.results.has_segment() {
+                self.ensure_pass_open();
+            }
             // SAFETY: the command buffer is inside the pass's rendering and keeps the query's pool
             // until it retires.
             unsafe { self.results.end(&self.core.device, self.command) };
@@ -2574,6 +2582,9 @@ impl RenderCommandEncoder {
             self.results_owed()?;
         }
         let query = self.building().take_query()?;
+        if self.results.has_segment() {
+            self.ensure_pass_open();
+        }
         // SAFETY: as above.
         unsafe { self.results.end(&self.core.device, self.command) };
         self.results
@@ -2599,6 +2610,7 @@ impl RenderCommandEncoder {
             return Ok(());
         }
         self.shadows_written();
+        self.ensure_pass_open();
         self.interrupt(|building, _| {
             building.record_overs(copies)?;
             building.managed_backs(backs)
@@ -2907,6 +2919,8 @@ impl RenderCommandEncoder {
     /// Restart before splitting a framebuffer-fetch draw. `ordered` clears `drew`, so first
     /// mark pending writes stale in case a fetched attachment uses a shadow.
     fn order_fetch_split(&mut self) -> Result<(), Error> {
+        // Keep the Adreno 750 store-and-reload restart before split fetch triangles even on draw 1.
+        self.ensure_pass_open();
         if self.drew {
             self.shadowed.iter_mut().for_each(Shadowed::barrier);
         }
@@ -3055,6 +3069,7 @@ impl RenderCommandEncoder {
         let mut clears = Vec::new();
         let (mut count, mut copied_bytes) = (0, Copied::default());
         let (untouched, render_area) = (!self.pass_drew, self.pass.area);
+        let mut needs_pass_clear = false;
         for (s, plan) in self.shadowed.iter().zip(&planned) {
             if plan.is_empty() {
                 continue;
@@ -3081,6 +3096,15 @@ impl RenderCommandEncoder {
             let sources = shadow::ranges(&copied);
             let (rendered, rest) = shadow::parted(&sources, s.rendered);
             if rendered {
+                if !self.pass_open
+                    && self.pass.targets().any(|t| {
+                        t.texture.hazard_id() == s.hazard && t.load != vk::AttachmentLoadOp::LOAD
+                    })
+                {
+                    // Copying the rendered subresource from an attachment that has not yet been
+                    // cleared requires the pass to open and clear it first.
+                    needs_pass_clear = true;
+                }
                 let at = range((level, [layer, layer + 1]));
                 away.push(layout_barrier(s.image, at, s.layout, source));
                 back.push(layout_barrier(s.image, at, source, s.layout));
@@ -3104,6 +3128,9 @@ impl RenderCommandEncoder {
                 copied_bytes.add(copy.area.texels() * s.texel, copy.own_pixel, copy.moment);
             }
             copies.push((s.image, s.shadow, regions));
+        }
+        if needs_pass_clear {
+            self.ensure_pass_open();
         }
         self.interrupt(|building, core| {
             let command = building.ordered_command()?;
@@ -4205,6 +4232,7 @@ impl RenderCommandEncoder {
                 self.overs_after(commands);
             }
         }
+        self.ensure_pass_open();
         if self.in_place.reads() || (inputs && in_place_colors) {
             if self.core.tile_image_color_read {
                 self.building().count(Metric::AttachmentInPlaceReads);
@@ -5226,6 +5254,7 @@ impl RenderCommandEncoder {
         }
         if !copies.is_empty() || !backs.is_empty() {
             self.shadows_written();
+            self.ensure_pass_open();
             self.interrupt(|building, _| {
                 building.record_overs(copies)?;
                 building.managed_backs(backs)
@@ -5562,9 +5591,21 @@ impl RenderCommandEncoder {
         self.push_filled = false;
     }
 
+    /// Opens an inline rendering on demand before the first in-pass command or `end`.
+    fn ensure_pass_open(&mut self) {
+        if !self.pass_open {
+            // SAFETY: the command buffer records outside any render pass and keeps each
+            // attachment's texture until it retires; each attachment, and each stand-in, is in the
+            // layout the pass names.
+            unsafe { self.pass.begin(&self.core.device, self.command, false) };
+            self.pass_open = true;
+        }
+    }
+
     /// Ends the pass's rendering, has `record` record into the command buffer, and begins the
     /// rendering again, loading what it stored; the rendering's draws since it began are
-    /// unwritten again. Counted in
+    /// unwritten again. When the rendering has not opened yet, `record` runs directly before the
+    /// first begin with no interruption. Counted in
     /// [`Metrics::rendering_interrupts`](crate::Metrics::rendering_interrupts).
     fn interrupt(
         &mut self,
@@ -5574,6 +5615,12 @@ impl RenderCommandEncoder {
             !self.results.counting(),
             "no command ends the rendering while a visibility result's query counts the draws"
         );
+        if !self.pass_open {
+            let building = (self.building.as_mut())
+                .expect("an encoder holds its command buffer's recording until it ends");
+            let core = &*self.core;
+            return record(building, core);
+        }
         self.execute_deferred(false);
         let building = (self.building.as_mut())
             .expect("an encoder holds its command buffer's recording until it ends");
@@ -5603,7 +5650,11 @@ impl RenderCommandEncoder {
     }
 
     fn end(&mut self) {
+        if self.building.is_none() {
+            return;
+        }
         self.execute_deferred(true);
+        self.ensure_pass_open();
         let Some(mut building) = self.building.take() else {
             return;
         };

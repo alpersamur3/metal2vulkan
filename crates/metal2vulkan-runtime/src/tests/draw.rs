@@ -3877,8 +3877,10 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
     /// the feedback layout, a barrier of its own. Through a copy, on a device without the loop,
     /// the pass's first such draw, the pass's first draw, clears the image's shadow to the pass's
     /// clear colour, and the one after the memory barrier copies what it reads into the shadow,
-    /// each between two barriers of their own, and the memory barrier records nothing. Either way
-    /// the rendering ends and begins again twice (`Metrics::rendering_interrupts`). In place, on a
+    /// each between two barriers of their own, and the memory barrier records nothing. The first
+    /// draw's move or shadow setup runs before `Pass::begin` opens the rendering, so the
+    /// rendering ends and begins again only once (`Metrics::rendering_interrupts`), at the
+    /// post-barrier read. In place, on a
     /// device without the loop whose target takes the input usage, the read at the fragment's own
     /// pixel goes through the pass's input attachment: nothing ends the rendering or is copied,
     /// and the memory barrier's one barrier is inside the subpass. The copies, their bytes and the
@@ -3989,12 +3991,13 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                     u64::from(in_place),
                     "{name} {case}: barriers inside the subpass"
                 );
-                // The rendering ended and began again twice inside the one pass: through the
-                // loop, around the move and around the memory barrier's barrier; through a copy,
-                // around the shadow's clear and around its copy. In place, never.
+                // The first draw's move or shadow setup runs before the rendering opens, so the
+                // rendering ended and began again only once inside the pass: through the loop,
+                // around the memory barrier's barrier; through a copy, around its post-barrier
+                // copy. In place, never.
                 assert_eq!(
                     after.rendering_interrupts - before.rendering_interrupts,
-                    if in_place { 0 } else { 2 },
+                    if in_place { 0 } else { 1 },
                     "{name} {case}: renderings ended and begun again in the encoder"
                 );
                 // The whole target, after the memory barrier: its own pixels under a scissor over
@@ -4052,6 +4055,105 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                      where the target takes the input usage) and at another, through copies into \
                      its shadow"
                 ),
+            }
+        });
+    }
+
+    /// A draw-1 mipmap downsample (rendering into mip 1 while sampling mip 0 of the same
+    /// mipmapped texture) prepares its feedback layout move or shadow copy before `Pass::begin`,
+    /// recording zero rendering interrupts while producing exact texels in mip 1.
+    #[test]
+    fn first_draw_mipmap_attachment_read_avoids_rendering_interrupt() {
+        let Some(library) = examples() else {
+            return;
+        };
+        let plain = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
+        let first = descriptor(&library, "first_texel_fragment", PixelFormat::RGBA8Unorm);
+        each_device("first_draw_mipmap_no_interrupt", |name, _, device| {
+            (device.grant_indices(IndexClass::Texture, 4096, 2))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let plain = state(name, &device, &plain);
+            let reading = state(name, &device, &first);
+            let mut td =
+                TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, SIDE, SIDE);
+            td.mipmap_level_count = 2;
+            td.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+            td.storage_mode = StorageMode::Shared;
+            let mip = device
+                .new_texture(&td, Some(4096))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut buffers = Buffers::new(&device);
+            let whole = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
+            let positions = buffers.of(&device, &floats(&[whole; 2].concat()));
+            let colors: Vec<f32> = [BLUE, [0.0, 1.0, 0.0, 0.0]]
+                .iter()
+                .flat_map(|c| [*c; 3].concat())
+                .collect();
+            let colors = buffers.of(&device, &floats(&colors));
+            let queue = device.new_command_queue(4).expect("a queue");
+
+            // Pass 1: fill mip 0 with blue.
+            let cb1 = queue.command_buffer().expect("cb1");
+            let mut p0 = RenderPassDescriptor::default();
+            p0.color_attachments[0].texture = Some(mip.clone());
+            p0.color_attachments[0].level = 0;
+            p0.color_attachments[0].load_action = crate::LoadAction::Clear;
+            p0.color_attachments[0].store_action = crate::StoreAction::Store;
+            let mut enc1 = cb1.render_command_encoder(&p0).expect("enc1");
+            enc1.set_vertex_buffer(Some(&positions), 0, 0).unwrap();
+            enc1.set_vertex_buffer(Some(&colors), 0, 1).unwrap();
+            enc1.set_render_pipeline_state(&plain).unwrap();
+            enc1.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
+                .unwrap();
+            enc1.end_encoding();
+            run(name, &cb1);
+
+            // Pass 2: render mip 1 while sampling mip 0 through the parent mipmapped texture.
+            let counters = device.counters();
+            settled(&device);
+            let before = counters.metrics();
+            let cb2 = queue.command_buffer().expect("cb2");
+            let mut p1 = RenderPassDescriptor::default();
+            p1.color_attachments[0].texture = Some(mip.clone());
+            p1.color_attachments[0].level = 1;
+            p1.color_attachments[0].load_action = crate::LoadAction::Clear;
+            p1.color_attachments[0].store_action = crate::StoreAction::Store;
+            let mut enc2 = cb2.render_command_encoder(&p1).expect("enc2");
+            enc2.set_vertex_buffer(Some(&positions), 0, 0).unwrap();
+            enc2.set_vertex_buffer(Some(&colors), 0, 1).unwrap();
+            enc2.set_fragment_texture(Some(&mip), 0).unwrap();
+            enc2.set_render_pipeline_state(&reading).unwrap();
+            enc2.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0)
+                .unwrap();
+            enc2.end_encoding();
+            run(name, &cb2);
+
+            let after = counters.metrics();
+            assert_eq!(
+                after.rendering_interrupts - before.rendering_interrupts,
+                0,
+                "{name}: draw-1 mipmap attachment read must not interrupt the render pass"
+            );
+            let half = SIDE / 2;
+            let mut got = vec![0u8; (half * half * 4) as usize];
+            mip.get_bytes(
+                &mut got,
+                u64::from(half * 4),
+                0,
+                crate::Region {
+                    origin: [0; 3],
+                    size: [half, half, 1],
+                },
+                1,
+                0,
+            )
+            .unwrap_or_else(|error| panic!("{name}: get_bytes mip 1: {error}"));
+            for (px, chunk) in got.chunks_exact(4).enumerate() {
+                assert_eq!(
+                    chunk,
+                    [0, 255, 255, 255],
+                    "{name}: mip 1 pixel {px} must read mip 0 blue + green"
+                );
             }
         });
     }
@@ -5103,6 +5205,134 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
             }
             drop(samples);
             println!("{name}: each mask kept its own samples");
+        });
+    }
+
+    /// A Clear+Store render target copied over a Shared buffer must run its initial clear before a
+    /// first draw's unbound argument-buffer read triggers an owed copy-back, so untouched pixels
+    /// outside a partial scissor still land as the clear colour in the backing buffer.
+    #[test]
+    fn first_draw_unbound_read_preserves_clear_of_copied_over_buffer_target() {
+        let Some(engine) = library(&metal2vulkan_devtools::engine_dir().join("resident_draws.ll"))
+        else {
+            return;
+        };
+        let function = |name| {
+            StageSource::Function(FunctionDescriptor::new(
+                engine.function(name).expect("the function"),
+            ))
+        };
+        let mut held = RenderPipelineDescriptor::new(function("rd_entry_vertex"));
+        held.fragment = Some(function("rd_entry_fragment"));
+        held.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
+        each_device("first_draw_over_clear", |name, _, device| {
+            const TEXTURE: u32 = 4096;
+            const SAMPLER: u32 = 7;
+            for (class, first, count) in [
+                (IndexClass::Texture, TEXTURE, 2),
+                (IndexClass::Sampler, SAMPLER, 1),
+            ] {
+                (device.grant_indices(class, first, count))
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+            let held = state(name, &device, &held);
+            let green = readable(&device, PixelFormat::RGBA8Unorm, 1, TEXTURE + 1);
+            let row = u64::from(SIDE) * 4;
+            let bytes = [0u8, 255, 0, 255].repeat((SIDE * SIDE) as usize);
+            (green.replace_region(
+                Region {
+                    origin: [0; 3],
+                    size: [SIDE, SIDE, 1],
+                },
+                0,
+                0,
+                crate::HostBytes::from(&bytes[..]),
+                row,
+                row * u64::from(SIDE),
+            ))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let sampler = (device.new_sampler_state(&crate::SamplerDescriptor::new(), SAMPLER))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            // Offset 4 with pitch == row forces a copied optimal image over the Shared buffer.
+            let offset = 4u64;
+            let len = offset + row * u64::from(SIDE) + 64;
+            let block = (device.take_block(MemoryClass::Shared, 65_536 + len))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let backing = (device.new_buffer(block.id, 65_536, len, None))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let contents = backing.contents().expect("Shared");
+            // SAFETY: no command accesses `backing` yet.
+            unsafe { contents.as_ptr().write_bytes(0xAA, len as usize) };
+            let mut td = TextureDescriptor::new(
+                TextureType::Type2D,
+                PixelFormat::RGBA8Unorm,
+                SIDE,
+                SIDE,
+            );
+            td.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+            td.storage_mode = StorageMode::Shared;
+            let target = (backing.new_texture(&td, Some(TEXTURE), offset, row))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(
+                crate::texture::TextureObject::copied_over(&target).is_some(),
+                "{name}: expected copied over-buffer render target"
+            );
+            let mut buffers = Buffers::new(&device);
+            let centre = 1.0 - 1.0 / SIDE as f32;
+            let position = buffers.of(&device, &floats(&[-centre - 0.005, centre - 0.005, 0.0, 1.0]));
+            let entry_words = [
+                position.gpu_address(),
+                green.gpu_resource_id().to_bits(),
+                sampler.gpu_resource_id().to_bits(),
+            ];
+            let entry_bytes: Vec<u8> = entry_words
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect();
+            let entry = buffers.of(&device, &entry_bytes);
+            let queue = device.new_command_queue(4).expect("a queue");
+            let command_buffer = queue.command_buffer().expect("a command buffer");
+            let mut rp = pass(&target, None);
+            rp.color_attachments[0].clear_color = crate::ClearColor::new(0.0, 0.0, 1.0, 1.0);
+            let mut encoder = (command_buffer.render_command_encoder(&rp))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let draw = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
+            encoder.set_scissor_rect(ScissorRect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            });
+            draw(encoder.use_resource(
+                crate::Resource::Texture(&green),
+                crate::ResourceUsage::READ,
+            ));
+            draw(encoder.use_resource(
+                crate::Resource::Buffer(&position),
+                crate::ResourceUsage::READ,
+            ));
+            draw(encoder.set_vertex_buffer(Some(&entry), 0, 0));
+            draw(encoder.set_fragment_buffer(Some(&entry), 0, 0));
+            draw(encoder.set_render_pipeline_state(&held));
+            draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+            encoder.end_encoding();
+            run(name, &command_buffer);
+            // SAFETY: the command buffer completed and wrote `backing`.
+            let got = unsafe { std::slice::from_raw_parts(contents.as_ptr(), len as usize) };
+            let want_blue = rgba8(BLUE);
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    if x == 0 && y == 0 {
+                        continue;
+                    }
+                    let at = offset as usize + (y * SIDE + x) as usize * 4;
+                    assert_eq!(
+                        &got[at..at + 4],
+                        &want_blue,
+                        "{name}: untouched pixel ({x},{y}) must keep clear colour in backing buffer"
+                    );
+                }
+            }
         });
     }
 }
