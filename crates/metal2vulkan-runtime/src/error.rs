@@ -3777,7 +3777,7 @@ impl fmt::Display for Gap {
             Gap::BicubicTexels { slot, pixel_format } => write!(
                 f,
                 "texture slot {slot}, which a function samples through a bicubic filter, bound to \
-                 a {pixel_format:?} texture, whose bicubic sample is not built"
+                 a {pixel_format:?} texture, whose bicubic sample is not built: {pixel_format:?}"
             ),
             Gap::RenderPipeline { kind } => {
                 write!(f, "a render pipeline state with {kind:?} is not built")
