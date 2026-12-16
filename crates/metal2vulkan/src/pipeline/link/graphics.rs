@@ -423,7 +423,35 @@ pub fn graphics_state(
                                 if !crate::pipeline::extended_blend::shader_blend_supported(
                                     a.pixel_format,
                                     &b,
-                                ) || !p.fields().enabled.features.contains(
+                                ) {
+                                    return false;
+                                }
+                                // The destination read through the pushed elements of the
+                                // sampled-texture and second-plane arrays, where the function
+                                // fetches the attachment so (and its plane, where the blend
+                                // reads destination alpha): the attachment feedback loop's form
+                                // (`lower::stage_io::extended_unorm_color`), not a blend of
+                                // Vulkan's.
+                                let pushed = |field: PushField| {
+                                    f.push.fields.iter().any(|placed| placed.field == field)
+                                };
+                                let plane_alpha = metal::format::second_plane(a.pixel_format)
+                                    .is_some()
+                                    && crate::pipeline::extended_blend::shader_blend_needs_dst_alpha(
+                                        &b,
+                                    );
+                                if !crate::pipeline::extended_blend::fixed_plane_multiply(
+                                    a.pixel_format,
+                                    &b,
+                                    p,
+                                ) && pushed(PushField::FetchedColor {
+                                    color,
+                                    texels: crate::pipeline::sym::SampledType::Float,
+                                }) && (!plane_alpha || pushed(PushField::FetchedPlane { color }))
+                                {
+                                    return true;
+                                }
+                                if !p.fields().enabled.features.contains(
                                     &crate::device::requirements::VkFeature::RasterizationOrderColorAttachmentAccess,
                                 ) {
                                     return false;
@@ -661,9 +689,12 @@ pub fn graphics_state(
     };
     let textured = textured_fetches(r, fs)?;
     let reads_input = fs.is_some_and(|f| {
-        f.descriptors
-            .iter()
-            .any(|d| matches!(d.slot.kind, crate::pipeline::sym::ResourceKind::InputAttachment(_)))
+        f.descriptors.iter().any(|d| {
+            matches!(
+                d.slot.kind,
+                crate::pipeline::sym::ResourceKind::InputAttachment(_)
+            )
+        })
     });
     let rasterization_samples = samples(r.raster_sample_count)?;
     // A fetched attachment or input attachment is read at the invocation's own

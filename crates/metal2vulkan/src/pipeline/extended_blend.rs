@@ -42,6 +42,22 @@
 //! carries no note of its own. Without ordered reads, [`plane_multiply`] also covers a source
 //! factor of destination color with a zero destination term on the two-plane format.
 //!
+//! A blend Vulkan's fixed function does not cover on `RGB10A8_2P_XR10` or `BGR10_XR` (a destination
+//! alpha, the source's color as a destination factor, a reverse subtraction: Core Animation's
+//! `destination-atop`, `source-atop`, `xor`, `destination-over`, multiply, ...) is computed in the
+//! fragment shader over a read of the destination ([`shader_blend_supported`]), with the color
+//! plane's Vulkan blend off (`lower::stage_io::extended_unorm_color`). The read is in place and
+//! ordered through input attachments where the device has
+//! `VK_EXT_rasterization_order_attachment_access` and the pass takes them; where it does not (a
+//! device whose passes are dynamic renderings in the attachment feedback loop, which gives the
+//! function no input attachment, Turnip on Adreno 7xx among them, or an alpha plane past
+//! `IN_PLACE_COLORS`), the color's and the alpha plane's pushed elements are fetched at the pixel
+//! (`PushField::FetchedColor`, `PushField::FetchedPlane`), ordered between draws and noted
+//! `PrecisionNote::UnorderedFetchWithinDraw`. Still refused, naming `FormatCause::TwoPlaneBlend`:
+//! a factor of the blend constant (dynamic state no push field carries) or of Metal's second
+//! output, an unspecialized factor or operation, an arrayed fetch of the attachment, and a device
+//! with neither the loop nor ordered input attachments.
+//!
 //! Metal's blend (measured on an Apple M3 Max under macOS 27.0.1) clamps its source and
 //! destination, each color channel to the values of codes 0 and 1022 and alpha to `[0, 1]`, blends
 //! in `half` with a fused multiply-add, clamps the result to codes 0 to 1023, and rounds it to

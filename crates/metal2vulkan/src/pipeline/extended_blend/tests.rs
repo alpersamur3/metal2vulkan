@@ -392,7 +392,11 @@ fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
     assert!(bgr10_uses_first_alpha(0, &three, &p));
 
     for (name, dst_f, want_dst) in [
-        ("source-over", F::OneMinusSourceAlpha, V::ONE_MINUS_SRC_ALPHA),
+        (
+            "source-over",
+            F::OneMinusSourceAlpha,
+            V::ONE_MINUS_SRC_ALPHA,
+        ),
         ("dst-in", F::SourceAlpha, V::SRC_ALPHA),
     ] {
         let mut c = bgr;
@@ -408,7 +412,13 @@ fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
                 b.state.dst_alpha,
                 b.state.alpha_op,
             ),
-            (V::ONE, want_dst, V::ONE, V::ONE_MINUS_SRC_ALPHA, vk::BlendOp::ADD),
+            (
+                V::ONE,
+                want_dst,
+                V::ONE,
+                V::ONE_MINUS_SRC_ALPHA,
+                vk::BlendOp::ADD
+            ),
             "{name}"
         );
         assert!(!b.state.reads_second_output(), "{name}");
@@ -416,11 +426,9 @@ fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
     }
 
     // Without dual_src_blend, even a single BGR10_XR attachment uses first_alpha and succeeds.
-    let floor = crate::pipeline::testing::profile_without(
-        "runtime-floor",
-        &[VkFeature::DualSrcBlend],
-    )
-    .expect("profile");
+    let floor =
+        crate::pipeline::testing::profile_without("runtime-floor", &[VkFeature::DualSrcBlend])
+            .expect("profile");
     assert!(!floor.fields().fragment.dual_src_blend);
     assert!(bgr10_uses_first_alpha(0, &single, &floor));
     let b = extended_blend_for(&bgr, true, &floor)
@@ -428,4 +436,79 @@ fn bgr10_multi_attachment_uses_first_alpha_without_dual_source() {
         .expect("a blend");
     assert_eq!(b.lanes, None);
     assert!(!b.state.reads_second_output());
+}
+
+/// What the fragment shader evaluates where fixed-function Vulkan blending does not cover a blend
+/// into `RGB10A8_2P_XR10` or `BGR10_XR` ([`shader_blend_supported`]): every factor that reads only
+/// the source's or the destination's channels, under every operation (Core Animation's
+/// `destination-atop`, `source-atop`, `xor`, `destination-over`, multiply, screen and the
+/// subtractions); not a covered blend (Vulkan's own gives it), and not a factor of the blend
+/// constant (dynamic state no push field carries) or of Metal's second output. Whether the blend
+/// reads the destination's alpha ([`shader_blend_needs_dst_alpha`]), `RGB10A8_2P_XR10`'s second
+/// plane, follows its destination-alpha factors alone.
+#[test]
+fn shader_blends_take_every_factor_that_reads_only_the_channels() {
+    use BlendFactor as F;
+    use BlendOperation as O;
+    let channels = [
+        F::Zero,
+        F::One,
+        F::SourceColor,
+        F::OneMinusSourceColor,
+        F::SourceAlpha,
+        F::OneMinusSourceAlpha,
+        F::DestinationColor,
+        F::OneMinusDestinationColor,
+        F::DestinationAlpha,
+        F::OneMinusDestinationAlpha,
+        F::SourceAlphaSaturated,
+    ];
+    let outside = [
+        F::BlendColor,
+        F::OneMinusBlendColor,
+        F::BlendAlpha,
+        F::OneMinusBlendAlpha,
+        F::Source1Color,
+        F::OneMinusSource1Color,
+        F::Source1Alpha,
+        F::OneMinusSource1Alpha,
+    ];
+    for pf in [PixelFormat::RGB10A82PXR10, PixelFormat::BGR10XR] {
+        for op in [O::Add, O::Subtract, O::ReverseSubtract] {
+            for &src in &channels {
+                for &dst in &channels {
+                    let b = blend(src, dst, op);
+                    assert_eq!(
+                        shader_blend_supported(pf, &b),
+                        !covered(pf, &b),
+                        "{pf:?} {op:?} {src:?}/{dst:?}"
+                    );
+                }
+            }
+            for &factor in &outside {
+                for b in [blend(factor, F::One, op), blend(F::One, factor, op)] {
+                    assert!(!shader_blend_supported(pf, &b), "{pf:?} {op:?} {factor:?}");
+                }
+            }
+        }
+    }
+    // Destination alpha: the destination-alpha factors, either side, and the saturated source alpha.
+    let atop = blend(F::OneMinusDestinationAlpha, F::SourceAlpha, O::Add);
+    assert!(shader_blend_supported(PixelFormat::RGB10A82PXR10, &atop));
+    assert!(shader_blend_needs_dst_alpha(&atop));
+    assert!(shader_blend_needs_dst_alpha(&blend(
+        F::SourceAlphaSaturated,
+        F::One,
+        O::Add
+    )));
+    assert!(!shader_blend_needs_dst_alpha(&blend(
+        F::DestinationColor,
+        F::Zero,
+        O::Add
+    )));
+    assert!(!shader_blend_needs_dst_alpha(&blend(
+        F::DestinationAlpha,
+        F::OneMinusDestinationAlpha,
+        O::Max
+    )));
 }

@@ -483,13 +483,44 @@ pub(super) fn value(
     narrow::round(fb, c.form, x)
 }
 
+/// Plan the pushed reads of an extended-range attachment `color` (`BGR10_XR` or
+/// `RGB10A8_2P_XR10`) that a shader-emulated blend computes over
+/// (`stage_io::extended_unorm_color::plan_shader_blend`) where no input attachment serves: the
+/// attachment's element of the sampled-texture array (`PushField::FetchedColor`), and where
+/// `plane` its alpha plane's element of the second-plane array (`PushField::FetchedPlane`), both
+/// read at the invocation's own pixel. They are ordered between draws alone, so the function
+/// records `PrecisionNote::UnorderedFetchWithinDraw`, as any other fetch of such a device does.
+pub(crate) fn plan_blend_fetch(cx: &mut SelectCx<'_>, color: u32, plane: bool) {
+    if !cx.families.fragment.texture_fetches.contains_key(&color) {
+        let form = Form {
+            held: Held::Float(FloatFmt::F32),
+            lanes: 4,
+        };
+        let class = texture_class(cx, color, form);
+        cx.families.fragment.texture_fetches.insert(color, class);
+        cx.push.insert(PushField::FetchedColor {
+            color,
+            texels: class.sampled_type,
+        });
+        if cx.families.fragment.fetch_coord.is_none() {
+            cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
+        }
+        cx.facts.insert(RuntimeFact::FramebufferFetch { color });
+        cx.families.stage_io.interface.decoded_fetches.insert(color);
+    }
+    if plane && cx.families.fragment.plane_fetches.insert(color) {
+        cx.push.insert(PushField::FetchedPlane { color });
+    }
+    cx.precision.insert(PrecisionNote::UnorderedFetchWithinDraw);
+}
+
 /// `texel` (a `vec4` of `f32`, color `color`'s decoded read) with its alpha the attachment's alpha
 /// plane's: the second-plane array's element the consumer pushes for the color
 /// (`PushField::FetchedPlane`, an `R8Unorm` image read with its byte in every lane), fetched at
 /// level 0 of the calling fragment's own pixel, its byte's value rounded to `half` as the colour's
 /// decode rounds (`narrow::round`). The element is uniform over the draw. A fetch, its lane's
 /// narrowing (a conversion and its widening, where it is one) and a shuffle.
-fn plane_alpha(
+pub(crate) fn plane_alpha(
     cx: &mut EmitCx<'_>,
     fb: &mut FunctionBuilder<'_>,
     color: u32,
@@ -537,7 +568,7 @@ fn plane_alpha(
 /// the invocation's sample for a per-sample function; for a color read in place
 /// (`FragmentPlan::in_place_colors`), its input attachment's where its pushed word's bit 31 is set
 /// (`fragment::input`).
-pub(super) fn input_texel<'c>(
+pub(crate) fn input_texel<'c>(
     cx: &mut EmitCx<'c>,
     fb: &mut FunctionBuilder<'_>,
     color: u32,

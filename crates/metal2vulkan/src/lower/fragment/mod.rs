@@ -40,7 +40,7 @@
 //! - `map_screen_to_physical_coordinates` and its inverse never reach lowering: canon compiles
 //!   every overload, `float2` and `uint2`, to the rate map's decoder (`air::canon::rate_map`).
 
-mod color;
+pub(crate) mod color;
 mod coverage;
 mod discard;
 pub(crate) mod fetch;
