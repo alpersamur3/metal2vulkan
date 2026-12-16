@@ -18,6 +18,8 @@ mod border;
 mod buffer_accesses;
 mod cache;
 mod choice;
+#[cfg(any(m2v_gpu, m2v_cpu_icd))]
+mod chooser;
 mod chroma_makes;
 mod chroma_pairs;
 mod chroma_time;

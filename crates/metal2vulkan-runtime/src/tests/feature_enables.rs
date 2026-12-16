@@ -541,7 +541,7 @@ fn the_profile_reads_no_feature_the_device_reports_that_creation_withholds_unrec
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         // SAFETY: as above.
-        let Ok(capabilities) = (unsafe { check(entry, instance, physical) }) else {
+        let Ok(capabilities) = (unsafe { check(entry, instance, physical, crate::floor::small()) }) else {
             continue;
         };
         // SAFETY: as above, at the floor's version, which the instance was created at or above.

@@ -1380,16 +1380,20 @@ pub struct MemoryTypes {
 ///
 /// `physical` is a physical device `instance` enumerated, and `instance` was created with an
 /// `apiVersion` of [`VERSION`] or later.
+///
+/// `small` is the floor the device is checked under: the small floor ([`small`]) where true, the
+/// floor where false. An instance carries its own ([`Instance::small_floor`](crate::Instance::small_floor)).
 pub(crate) unsafe fn check(
     entry: &ash::Entry,
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
+    small: bool,
 ) -> Result<Capabilities, BelowFloor> {
     // SAFETY: the caller's contract.
-    decide(&unsafe { query(entry, instance, physical) })
+    decide_under(&unsafe { query(entry, instance, physical) }, small)
 }
 
-/// Reads what [`decide`] needs. A device below Vulkan 1.3 gets its version read alone.
+/// Reads what [`decide_under`] needs. A device below Vulkan 1.3 gets its version read alone.
 ///
 /// # Safety
 ///
@@ -1608,7 +1612,8 @@ unsafe fn query(
     }
 }
 
-/// Decides from what [`query`] read.
+/// Decides from what [`query`] read, under the floor the environment asks for ([`small`]).
+#[cfg(test)]
 pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
     decide_under(device, small())
 }

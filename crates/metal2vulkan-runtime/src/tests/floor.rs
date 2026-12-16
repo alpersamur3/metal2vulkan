@@ -2666,7 +2666,7 @@ fn every_device_the_loader_lists_is_above_the_floor() {
             vk::api_version_patch(api)
         );
         // SAFETY: as above.
-        let capabilities = match unsafe { check(entry, instance, physical) } {
+        let capabilities = match unsafe { check(entry, instance, physical, crate::floor::small()) } {
             Ok(capabilities) => capabilities,
             Err(refusal) => {
                 below.push(format!("{name} ({version}, {info}): {refusal}"));

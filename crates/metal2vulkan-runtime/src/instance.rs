@@ -6,6 +6,7 @@ use crate::floor;
 use ash::vk;
 use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,10 @@ pub(crate) struct Shared {
     extensions: Vec<CString>,
     /// Its devices not yet torn down, which each device's core counts itself among.
     teardowns: Arc<Teardowns>,
+    /// The floor its devices are checked under: the small floor ([`floor::small`]) or the floor.
+    /// Fixed when the instance is handed out (an instance of [`Instance::new_or_adapted`] is
+    /// decided before it is returned).
+    small_floor: AtomicBool,
 }
 
 impl Instance {
@@ -85,6 +90,7 @@ impl Instance {
         extensions: &[&CStr],
         drivers: &[vk::PFN_vkGetInstanceProcAddr],
     ) -> Result<Instance, Error> {
+        let small_floor = floor::small();
         // SAFETY: the loader at the caller's path is one, by the caller.
         let entry = unsafe { load(loader) }.map_err(Error::Loader)?;
         // SAFETY: the loader is loaded.
@@ -138,6 +144,7 @@ impl Instance {
                 instance,
                 extensions: names,
                 teardowns: Arc::default(),
+                small_floor: AtomicBool::new(small_floor),
             }),
         })
     }
@@ -157,6 +164,21 @@ impl Instance {
     pub unsafe fn from_driver(
         driver: vk::PFN_vkGetInstanceProcAddr,
         extensions: &[&CStr],
+    ) -> Result<Instance, Error> {
+        // SAFETY: by the caller.
+        unsafe { Instance::from_driver_under(driver, extensions, floor::small()) }
+    }
+
+    /// [`Instance::from_driver`] whose devices are checked under the small floor ([`floor::small`])
+    /// where `small_floor` is true, the floor where false.
+    ///
+    /// # Safety
+    ///
+    /// As [`Instance::from_driver`].
+    pub(crate) unsafe fn from_driver_under(
+        driver: vk::PFN_vkGetInstanceProcAddr,
+        extensions: &[&CStr],
+        small_floor: bool,
     ) -> Result<Instance, Error> {
         // SAFETY: by the caller, a driver's instance entry.
         let entry = unsafe {
@@ -188,8 +210,17 @@ impl Instance {
                 instance,
                 extensions: names,
                 teardowns: Arc::default(),
+                small_floor: AtomicBool::new(small_floor),
             }),
         })
+    }
+
+    /// No Metal counterpart: whether this instance's devices are checked under the small floor (a
+    /// guest that draws with less, which the host asks for with `M2V_SMALL_FLOOR` set in its
+    /// environment) and not the floor. [`Instance::new`] and [`Instance::from_driver`] take the
+    /// host's request; [`Instance::new_or_adapted`] decides it by what passes.
+    pub fn small_floor(&self) -> bool {
+        self.shared.small_floor.load(Ordering::Acquire)
     }
 
     /// No Metal counterpart: the instance extensions enabled, the floor's first.
@@ -251,12 +282,17 @@ impl Instance {
 /// Which way [`Instance::new_or_adapted`] got its instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstancePath {
-    /// The system's Vulkan loader and its drivers, as they are.
+    /// The system's Vulkan loader and its drivers, as they are ([`Instance::new`], under the
+    /// floor the host asks for: [`Instance::small_floor`]).
     Normal,
     /// The adapter (`metal2vulkan_adapter`) between the runtime and the loader: no device passed
     /// the floor as it is, and one does with Vulkan 1.3's facilities built over an older driver.
     /// Experimental: it has not run on an older Mali GPU.
-    Adapted,
+    Adapted {
+        /// The devices are checked under the small floor ([`Instance::small_floor`]): none passed
+        /// the floor behind the adapter, and one passes the small floor the host asked for.
+        small_floor: bool,
+    },
 }
 
 impl Instance {
@@ -269,42 +305,67 @@ impl Instance {
     /// ([`InstancePath::Normal`]), whose devices say what they lack ([`PhysicalDevice::check`]); the
     /// consumer's next path (drawing on the CPU) is its own.
     ///
+    /// The order, each step taken only where the one before has no device that passes:
+    ///
+    /// 1. the loader as it is, under the floor the host asks for ([`Instance::small_floor`]:
+    ///    the floor, or the small floor where the host set `M2V_SMALL_FLOOR`);
+    /// 2. behind the adapter, under the floor;
+    /// 3. behind the adapter, under the small floor, where the host asked for it
+    ///    ([`InstancePath::Adapted`] with `small_floor` true).
+    ///
+    /// `vouch` is the consumer's word for core features a driver does not report but runs
+    /// correctly (`shaderInt64` of a Mali-G78 driver, for one), passed to the adapter
+    /// ([`metal2vulkan_adapter::Mask::vouch`]): called once per physical device with the driver's
+    /// properties, each feature it sets is reported as present. The runtime reads no identity
+    /// itself; the decision is the consumer's. It is used on the adapter path only.
+    ///
     /// Err: as [`Instance::new`].
-    pub fn new_or_adapted(extensions: &[&CStr]) -> Result<(Instance, InstancePath), Error> {
+    pub fn new_or_adapted(
+        extensions: &[&CStr],
+        vouch: Option<metal2vulkan_adapter::Vouch>,
+    ) -> Result<(Instance, InstancePath), Error> {
         let normal = Instance::new(extensions)?;
-        let passes = |instance: &Instance| {
+        let passes = |instance: &Instance, small_floor: bool| {
             instance
                 .physical_devices()
-                .map(|all| all.iter().any(|d| d.check().is_ok()))
+                .map(|all| all.iter().any(|d| d.check_under(small_floor).is_ok()))
                 .unwrap_or(false)
         };
-        if passes(&normal) {
+        if passes(&normal, normal.small_floor()) {
             return Ok((normal, InstancePath::Normal));
         }
         // SAFETY: the system's loader; it stays loaded for the rest of the process (forgotten below).
         let Ok(entry) = (unsafe { load(None) }) else {
             return Ok((normal, InstancePath::Normal));
         };
-        let Ok(adapter) = metal2vulkan_adapter::install(
-            entry.static_fn().get_instance_proc_addr,
-            metal2vulkan_adapter::Mask::default(),
-        ) else {
+        let mask = metal2vulkan_adapter::Mask {
+            vouch,
+            ..metal2vulkan_adapter::Mask::default()
+        };
+        let Ok(adapter) = metal2vulkan_adapter::install(entry.static_fn().get_instance_proc_addr, mask) else {
             return Ok((normal, InstancePath::Normal));
         };
         // SAFETY: the adapter's entry answers like a driver's; the loader behind it is never
         // unloaded, so it stays loaded for as long as the instance lives.
-        let adapted = unsafe { Instance::from_driver(adapter.get_instance_proc_addr(), extensions) };
+        let adapted = unsafe { Instance::from_driver_under(adapter.get_instance_proc_addr(), extensions, false) };
         std::mem::forget(entry);
-        match adapted {
-            Ok(instance) if passes(&instance) => {
-                eprintln!(
-                    "metal2vulkan: this GPU's driver is older than Vulkan 1.3; running through the \
-                     experimental adapter layer (not verified on this hardware)"
-                );
-                Ok((instance, InstancePath::Adapted))
-            }
-            _ => Ok((normal, InstancePath::Normal)),
-        }
+        let Ok(instance) = adapted else {
+            return Ok((normal, InstancePath::Normal));
+        };
+        let small_floor = if passes(&instance, false) {
+            false
+        } else if floor::small() && passes(&instance, true) {
+            true
+        } else {
+            return Ok((normal, InstancePath::Normal));
+        };
+        instance.shared.small_floor.store(small_floor, Ordering::Release);
+        eprintln!(
+            "metal2vulkan: this GPU's driver is older than Vulkan 1.3; running through the \
+             experimental adapter layer (not verified on this hardware){}",
+            if small_floor { ", under the small floor" } else { "" }
+        );
+        Ok((instance, InstancePath::Adapted { small_floor }))
     }
 }
 
@@ -416,9 +477,14 @@ impl PhysicalDevice {
     /// item of the floor it lacks; for memory it checks only that a type with each set of flags
     /// exists, and [`Device::new`](crate::Device::new) finishes the check on the created device.
     pub fn check(&self) -> Result<floor::Capabilities, floor::BelowFloor> {
+        self.check_under(self.instance.small_floor())
+    }
+
+    /// [`PhysicalDevice::check`] under the floor (`small_floor` false) or the small floor.
+    pub(crate) fn check_under(&self, small_floor: bool) -> Result<floor::Capabilities, floor::BelowFloor> {
         let (entry, instance) = self.instance.raw();
         // SAFETY: the instance listed the device, and was created at the floor's version.
-        unsafe { floor::check(entry, instance, self.raw) }
+        unsafe { floor::check(entry, instance, self.raw, small_floor) }
     }
 
     /// The instance that listed it.
