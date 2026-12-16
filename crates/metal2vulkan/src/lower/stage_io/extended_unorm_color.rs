@@ -69,6 +69,10 @@ pub struct ShaderBlend {
     /// When the RGB blend factors read destination alpha from `RGB10A8_2P_XR10`'s second plane,
     /// the alpha plane's Vulkan input attachment index (`VariantKey::input_attachments`).
     pub(super) plane_input: Option<u32>,
+    /// The destination is read through the pushed elements of the sampled-texture and
+    /// second-plane arrays (`PushField::FetchedColor`, `PushField::FetchedPlane`), not through
+    /// input attachments.
+    pub(super) pushed: bool,
 }
 
 /// The form whose codes a `BGR10_XR` or `BGRA10_XR` output takes: the four linear codes, red
@@ -127,12 +131,27 @@ fn refused_blend(e: ExtendedUnormColor) -> Error {
 }
 
 /// Plan a shader-emulated RGB blend for color attachment `color` (`RGB10A8_2P_XR10` or
-/// `BGR10_XR`) strictly over the ordered in-place input-attachment path
-/// (`VK_EXT_rasterization_order_attachment_access` + `LoweringInputs::input_attachments`).
-/// Retains the pipeline refusal whenever primitive-order reads of every destination plane the
-/// blend uses cannot be guaranteed (e.g. feedback-loop / dynamic-rendering paths, `bare` passes
-/// without input attachments, devices without rasterization-order color attachment access,
-/// arrayed fetches, or planes past `IN_PLACE_COLORS`).
+/// `BGR10_XR`), reading the destination one of two ways:
+///
+/// - **In place, ordered**: through the attachment's input attachment (and its alpha plane's,
+///   where the blend reads destination alpha), where the device has
+///   `VK_EXT_rasterization_order_attachment_access` and the render pass takes those planes as
+///   input attachments (`LoweringInputs::input_attachments`, planes below `IN_PLACE_COLORS`):
+///   the read answers every earlier fragment of the pixel in primitive order, as Metal's does.
+/// - **Pushed, ordered between draws**: where that path does not serve (a device whose passes are
+///   dynamic renderings in the attachment feedback loop, such as Turnip on Adreno 7xx, which gives
+///   its function no input attachments; or an alpha plane past `IN_PLACE_COLORS`), through the
+///   elements of the sampled-texture and second-plane arrays the consumer pushes
+///   (`PushField::FetchedColor`, `PushField::FetchedPlane`), read at the invocation's pixel, the
+///   way a `[[color(n)]]` read is on that device (`fragment::color`). It needs
+///   `VK_EXT_attachment_feedback_loop_layout`, in which the attachment and its plane are held
+///   readable, and notes `PrecisionNote::UnorderedFetchWithinDraw`: the consumer orders an earlier
+///   draw's writes before a later draw's reads, but nothing orders the overlapping fragments of
+///   one draw.
+///
+/// Refused (the pipeline's `refused_blend`): neither serves (no feedback loop, no ordered input
+/// attachments) and an arrayed fetch of the attachment, which the second-plane array's 2D elements
+/// and the input attachments do not read.
 fn plan_shader_blend(
     cx: &mut SelectCx<'_>,
     color: u32,
@@ -145,36 +164,44 @@ fn plan_shader_blend(
     if e.plane.is_some() && cx.inputs.multisampled {
         return Err(Unsupported::format_use(FormatCause::TwoPlaneSamples).into());
     }
-    let ordered = VkFeature::RasterizationOrderColorAttachmentAccess;
-    if !cx.profile.fields().enabled.features.contains(&ordered) {
+    if cx.inputs.arrayed_fetches.contains(&color) {
         return Err(refused_blend(e));
     }
-    if cx.inputs.arrayed_fetches.contains(&color)
-        || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
-    {
-        return Err(refused_blend(e));
-    }
+    let features = &cx.profile.fields().enabled.features;
+    let ordered = features.contains(&VkFeature::RasterizationOrderColorAttachmentAccess);
+    let looped = features.contains(&VkFeature::AttachmentFeedbackLoopLayout);
     let needs_alpha = e.plane.is_some() && shader_blend_needs_dst_alpha(b);
-    let plane_input = if needs_alpha {
-        let Some(slot) = e
-            .plane
-            .filter(|slot| cx.inputs.input_attachments.get(slot) == Some(&SampledType::Float))
-        else {
-            return Err(refused_blend(e));
-        };
-        Some(slot)
-    } else {
-        None
+    let float_input =
+        |slot: u32| cx.inputs.input_attachments.get(&slot) == Some(&SampledType::Float);
+    // The in-place read: the color's input attachment, and the alpha plane's where the blend
+    // reads destination alpha.
+    let plane_input = match (needs_alpha, e.plane) {
+        (true, Some(slot)) if float_input(slot) => Some(Some(slot)),
+        (true, _) => None,
+        (false, _) => Some(None),
     };
-    cx.families
-        .fragment
-        .inputs
-        .insert(color, SampledType::Float);
-    if let Some(slot) = plane_input {
-        cx.families.fragment.inputs.insert(slot, SampledType::Float);
+    let in_place = match (ordered && float_input(color), plane_input) {
+        (true, Some(plane_input)) => Some(plane_input),
+        _ => None,
+    };
+    if in_place.is_none() && !looped {
+        return Err(refused_blend(e));
     }
-    cx.families.fragment.in_place_colors.insert(color, false);
-    cx.facts.insert(RuntimeFact::FramebufferFetch { color });
+    let plane_input = in_place.flatten();
+    match in_place {
+        Some(_) => {
+            cx.families
+                .fragment
+                .inputs
+                .insert(color, SampledType::Float);
+            if let Some(slot) = plane_input {
+                cx.families.fragment.inputs.insert(slot, SampledType::Float);
+            }
+            cx.families.fragment.in_place_colors.insert(color, false);
+            cx.facts.insert(RuntimeFact::FramebufferFetch { color });
+        }
+        None => crate::lower::fragment::color::plan_blend_fetch(cx, color, needs_alpha),
+    }
     crate::lower::fragment::fetch::plan_sample(cx)?;
     cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
     cx.precision.insert(PrecisionNote::ExtendedRangeBlend);
@@ -183,6 +210,7 @@ fn plan_shader_blend(
         ShaderBlend {
             fields,
             plane_input,
+            pushed: in_place.is_none(),
         },
     );
     Ok(())
@@ -218,9 +246,15 @@ pub(super) fn encode(
         let Some(b) = e.blend else {
             return Err(cx.fail("shader-emulated extended blend without blend state"));
         };
-        let raw_dst = crate::lower::fragment::input::texel(cx, fb, color)?;
+        let raw_dst = match sb.pushed {
+            true => crate::lower::fragment::color::input_texel(cx, fb, color)?,
+            false => crate::lower::fragment::input::texel(cx, fb, color)?,
+        };
         let dst = crate::lower::texture::extended_unorm::fetched(fb, sb.fields, raw_dst)?;
         let dst = match sb.plane_input {
+            None if sb.pushed && e.plane.is_some() && shader_blend_needs_dst_alpha(&b) => {
+                crate::lower::fragment::color::plane_alpha(cx, fb, color, None, dst)?
+            }
             Some(slot) => {
                 let byte = crate::lower::fragment::input::texel(cx, fb, slot)?;
                 let half = Form {
