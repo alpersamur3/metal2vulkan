@@ -453,6 +453,17 @@ impl Props13 {
         head
     }
 
+    /// The rules of a driver without `VK_EXT_texel_buffer_alignment` (or whose feature of it is
+    /// not reported, so that it cannot be enabled): an offset is a multiple of
+    /// `minTexelBufferOffsetAlignment` of the limits, never relaxed to the size of one texel.
+    pub fn use_limits(&mut self, min_texel_buffer_offset_alignment: vk::DeviceSize) {
+        let t = &mut self.texel_alignment;
+        t.storage_texel_buffer_offset_alignment_bytes = min_texel_buffer_offset_alignment;
+        t.uniform_texel_buffer_offset_alignment_bytes = min_texel_buffer_offset_alignment;
+        t.storage_texel_buffer_offset_single_texel_alignment = vk::FALSE;
+        t.uniform_texel_buffer_offset_single_texel_alignment = vk::FALSE;
+    }
+
     /// The buffer size the device makes: the largest allocation, which is all a buffer can bind.
     pub fn max_buffer_size(&self) -> vk::DeviceSize {
         // The driver's own answer where it has the extension.

@@ -53,6 +53,8 @@ pub struct DeviceView {
     pub ext_extended_dynamic_state2: bool,
     /// `VkPhysicalDeviceTimelineSemaphoreFeatures::timelineSemaphore`.
     pub timeline_semaphore: bool,
+    /// `VK_EXT_texel_buffer_alignment` is listed and its `texelBufferAlignment` feature is reported.
+    pub texel_buffer_alignment: bool,
 }
 
 impl DeviceView {

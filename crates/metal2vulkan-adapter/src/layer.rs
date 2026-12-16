@@ -5,6 +5,7 @@
 use crate::chain::{self, Edit, Node};
 use crate::feat::{self, Ext11, Ext12, Ext13, Props11, Props12, Props13};
 use crate::plan::{self, DeviceView, Plan, RasterOrder, Route};
+use crate::layouts;
 use crate::render::{self, ImageInfo, ViewInfo};
 use crate::sync;
 use ash::vk;
@@ -237,11 +238,11 @@ fn instance_of(h: vk::Instance) -> Option<Arc<InstanceInfo>> {
     reg().instances.read().unwrap().get(&h.as_raw()).cloned()
 }
 
-fn device_of(h: vk::Device) -> Option<Arc<DeviceInfo>> {
+pub(crate) fn device_of(h: vk::Device) -> Option<Arc<DeviceInfo>> {
     reg().devices.read().unwrap().get(&h.as_raw()).cloned()
 }
 
-fn device_of_cb(h: vk::CommandBuffer) -> Option<Arc<DeviceInfo>> {
+pub(crate) fn device_of_cb(h: vk::CommandBuffer) -> Option<Arc<DeviceInfo>> {
     reg().buffers.read().unwrap().get(&h.as_raw()).cloned()
 }
 
@@ -274,7 +275,9 @@ unsafe fn view_of(p: &PhysInfo) -> DeviceView {
     let mut eds = vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT::default();
     let mut eds2 = vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default();
     let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+    let mut texel = vk::PhysicalDeviceTexelBufferAlignmentFeaturesEXT::default();
     for (listed, node) in [
+        (has("VK_EXT_texel_buffer_alignment"), ptr::from_mut(&mut texel).cast::<Node>()),
         (has("VK_EXT_extended_dynamic_state"), ptr::from_mut(&mut eds).cast::<Node>()),
         (has("VK_EXT_extended_dynamic_state2"), ptr::from_mut(&mut eds2).cast::<Node>()),
         (api >= vk::API_VERSION_1_2 || has("VK_KHR_timeline_semaphore"), ptr::from_mut(&mut timeline).cast::<Node>()),
@@ -295,6 +298,7 @@ unsafe fn view_of(p: &PhysInfo) -> DeviceView {
     view.ext_extended_dynamic_state = eds.extended_dynamic_state != 0;
     view.ext_extended_dynamic_state2 = eds2.extended_dynamic_state2 != 0;
     view.timeline_semaphore = timeline.timeline_semaphore != 0;
+    view.texel_buffer_alignment = has("VK_EXT_texel_buffer_alignment") && texel.texel_buffer_alignment != 0;
     view
 }
 
@@ -364,6 +368,13 @@ fns! {
     get_buffer_memory_requirements2: vk::PFN_vkGetBufferMemoryRequirements2 = ["vkGetBufferMemoryRequirements2", "vkGetBufferMemoryRequirements2KHR"];
     get_image_memory_requirements2: vk::PFN_vkGetImageMemoryRequirements2 = ["vkGetImageMemoryRequirements2", "vkGetImageMemoryRequirements2KHR"];
     get_image_sparse_memory_requirements2: vk::PFN_vkGetImageSparseMemoryRequirements2 = ["vkGetImageSparseMemoryRequirements2", "vkGetImageSparseMemoryRequirements2KHR"];
+    cmd_begin_rendering: vk::PFN_vkCmdBeginRendering = ["vkCmdBeginRendering", "vkCmdBeginRenderingKHR"];
+    update_descriptor_sets: vk::PFN_vkUpdateDescriptorSets = ["vkUpdateDescriptorSets"];
+    create_descriptor_update_template: vk::PFN_vkCreateDescriptorUpdateTemplate = ["vkCreateDescriptorUpdateTemplate", "vkCreateDescriptorUpdateTemplateKHR"];
+    destroy_descriptor_update_template: vk::PFN_vkDestroyDescriptorUpdateTemplate = ["vkDestroyDescriptorUpdateTemplate", "vkDestroyDescriptorUpdateTemplateKHR"];
+    update_descriptor_set_with_template: vk::PFN_vkUpdateDescriptorSetWithTemplate = ["vkUpdateDescriptorSetWithTemplate", "vkUpdateDescriptorSetWithTemplateKHR"];
+    cmd_push_descriptor_set: vk::PFN_vkCmdPushDescriptorSetKHR = ["vkCmdPushDescriptorSet", "vkCmdPushDescriptorSetKHR"];
+    cmd_push_descriptor_set_with_template: vk::PFN_vkCmdPushDescriptorSetWithTemplateKHR = ["vkCmdPushDescriptorSetWithTemplate", "vkCmdPushDescriptorSetWithTemplateKHR"];
 }
 
 /// What the emulations keep for a device.
@@ -377,6 +388,8 @@ pub struct EmuState {
     pub failed: HashMap<u64, &'static str>,
     /// The command buffers of each pool.
     pub pools: HashMap<u64, Vec<u64>>,
+    /// The descriptor update templates (kept while synchronization 2 is emulated).
+    pub templates: HashMap<u64, crate::layouts::Template>,
 }
 
 /// A logical device the adapter made.
@@ -654,6 +667,11 @@ unsafe extern "system" fn get_properties2(pd: vk::PhysicalDevice, out: *mut vk::
     let mut p13 = Props13::new();
     let h13 = p13.link(&want);
     query(h13);
+    if !p.view().0.texel_buffer_alignment {
+        // The driver's rule without the feature on: the limit, not relaxed to a texel.
+        // SAFETY: the driver filled the properties above.
+        p13.use_limits(unsafe { (*out).properties.limits.min_texel_buffer_offset_alignment });
+    }
     let mut p12 = Props12::new();
     if synth12 {
         let h12 = p12.link(&want);
@@ -937,6 +955,9 @@ unsafe extern "system" fn create_device(
     // behalf (the consumer's own structure, where it chained one, is set for the call).
     let mut eds1 = Box::new(vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT::default().extended_dynamic_state(true));
     let mut eds2 = Box::new(vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT::default().extended_dynamic_state2(true));
+    // `VK_EXT_texel_buffer_alignment`'s feature is how a driver is told to use the relaxed
+    // alignment rules that Vulkan 1.3 always has (and its properties are the values of them).
+    let mut texel1 = Box::new(vk::PhysicalDeviceTexelBufferAlignmentFeaturesEXT::default().texel_buffer_alignment(true));
     let mut forced: Vec<(*mut vk::Bool32, vk::Bool32)> = Vec::new();
     if adapted(&plan) {
         let listed = p.listed();
@@ -1042,16 +1063,18 @@ unsafe extern "system" fn create_device(
         if plan.synchronization2 == Route::Emulated && plan.real_api < vk::API_VERSION_1_2 && want("VK_KHR_timeline_semaphore") {
             add("VK_KHR_timeline_semaphore", &mut names);
         }
+        let texel_on = p.view().0.texel_buffer_alignment;
         for n in [
             "VK_EXT_extended_dynamic_state",
             "VK_EXT_extended_dynamic_state2",
+            "VK_EXT_texel_buffer_alignment",
         ] {
-            if plan.real_api < vk::API_VERSION_1_3 && want(n) {
+            if plan.real_api < vk::API_VERSION_1_3 && want(n) && (n != "VK_EXT_texel_buffer_alignment" || texel_on) {
                 add(n, &mut names);
             }
         }
         if plan.real_api < vk::API_VERSION_1_3 {
-            let own: [(&str, vk::StructureType, *mut Node, *mut vk::Bool32); 2] = [
+            let own: [(&str, vk::StructureType, *mut Node, *mut vk::Bool32); 3] = [
                 (
                     "VK_EXT_extended_dynamic_state",
                     vk::StructureType::PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
@@ -1064,9 +1087,15 @@ unsafe extern "system" fn create_device(
                     ptr::from_mut(&mut *eds2).cast(),
                     ptr::from_mut(&mut eds2.extended_dynamic_state2),
                 ),
+                (
+                    "VK_EXT_texel_buffer_alignment",
+                    vk::StructureType::PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_FEATURES_EXT,
+                    ptr::from_mut(&mut *texel1).cast(),
+                    ptr::from_mut(&mut texel1.texel_buffer_alignment),
+                ),
             ];
             for (name, ty, node, flag) in own {
-                if !want(name) {
+                if !want(name) || (name == "VK_EXT_texel_buffer_alignment" && !texel_on) {
                     continue;
                 }
                 // SAFETY: the consumer's chain, valid for the call; the node is ours.
@@ -1209,6 +1238,11 @@ fn shim(dev: &DeviceInfo, name: &str) -> vk::PFN_vkVoidFunction {
     let m4 = p.maintenance4 == Route::Emulated;
     let copy2 = p.copy_commands2 == Route::Emulated;
     let tracked = sync2 || rendering || copy2;
+    // The image views are recorded while either facility needs their formats.
+    let views = rendering || sync2;
+    if let f @ Some(_) = layouts::shim(dev, name) {
+        return f;
+    }
     match name {
         "vkCmdPipelineBarrier2" if sync2 => address!(cmd_pipeline_barrier2 as unsafe extern "system" fn(_, _)),
         "vkQueueSubmit2" if sync2 => address!(queue_submit2 as unsafe extern "system" fn(_, _, _, _) -> _),
@@ -1220,10 +1254,10 @@ fn shim(dev: &DeviceInfo, name: &str) -> vk::PFN_vkVoidFunction {
         "vkGetDeviceQueue2" if sync2 => address!(get_device_queue2 as unsafe extern "system" fn(_, _, _)),
         "vkCmdBeginRendering" if rendering => address!(cmd_begin_rendering as unsafe extern "system" fn(_, _)),
         "vkCmdEndRendering" if rendering => address!(cmd_end_rendering as unsafe extern "system" fn(_)),
-        "vkCreateImage" if rendering => address!(create_image as unsafe extern "system" fn(_, _, _, _) -> _),
-        "vkDestroyImage" if rendering => address!(destroy_image as unsafe extern "system" fn(_, _, _)),
-        "vkCreateImageView" if rendering => address!(create_image_view as unsafe extern "system" fn(_, _, _, _) -> _),
-        "vkDestroyImageView" if rendering => address!(destroy_image_view as unsafe extern "system" fn(_, _, _)),
+        "vkCreateImage" if views => address!(create_image as unsafe extern "system" fn(_, _, _, _) -> _),
+        "vkDestroyImage" if views => address!(destroy_image as unsafe extern "system" fn(_, _, _)),
+        "vkCreateImageView" if views => address!(create_image_view as unsafe extern "system" fn(_, _, _, _) -> _),
+        "vkDestroyImageView" if views => address!(destroy_image_view as unsafe extern "system" fn(_, _, _)),
         "vkCreateGraphicsPipelines" if rendering => {
             address!(create_graphics_pipelines as unsafe extern "system" fn(_, _, _, _, _, _) -> _)
         }

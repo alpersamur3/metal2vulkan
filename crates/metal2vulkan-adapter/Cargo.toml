@@ -18,7 +18,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # The Vulkan API. Nothing is linked at build time.
-ash = { workspace = true, features = ["std"] }
+ash = { workspace = true, features = ["std", "debug"] }
 
 [dev-dependencies]
 ash = { workspace = true, features = ["std", "loaded", "debug"] }

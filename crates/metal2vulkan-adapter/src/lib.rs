@@ -40,6 +40,7 @@
 mod chain;
 mod feat;
 mod layer;
+mod layouts;
 pub mod plan;
 mod render;
 pub mod sync;
