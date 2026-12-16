@@ -23,6 +23,7 @@ path = "src/lib.rs"
 ash = { workspace = true, features = ["std", "loaded"] }
 # The translator: Metal AIR to SPIR-V, through its public API only.
 metal2vulkan = { version = "=0.2.0", path = "../metal2vulkan", features = ["ash"] }
+metal2vulkan-adapter = { version = "0.2.0", path = "../metal2vulkan-adapter" }
 # The stage keys of kernels past the stage bound, and the digest of a device's enables.
 sha2.workspace = true
 

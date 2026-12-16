@@ -248,6 +248,66 @@ impl Instance {
     }
 }
 
+/// Which way [`Instance::new_or_adapted`] got its instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstancePath {
+    /// The system's Vulkan loader and its drivers, as they are.
+    Normal,
+    /// The adapter (`metal2vulkan_adapter`) between the runtime and the loader: no device passed
+    /// the floor as it is, and one does with Vulkan 1.3's facilities built over an older driver.
+    /// Experimental: it has not run on an older Mali GPU.
+    Adapted,
+}
+
+impl Instance {
+    /// No Metal counterpart: [`Instance::new`], and where none of its devices passes the floor,
+    /// the same loader behind the adapter, which shows a Vulkan 1.1 or 1.2 driver as Vulkan 1.3
+    /// (synchronization 2, dynamic rendering, maintenance 4 and copy commands 2 through the
+    /// driver's extensions or built from Vulkan 1.0 commands; the adapter crate lists what it
+    /// does not cover). Answers which way it went; the adapter path warns on standard error that
+    /// it is experimental. Where no device passes either way the first instance comes back
+    /// ([`InstancePath::Normal`]), whose devices say what they lack ([`PhysicalDevice::check`]); the
+    /// consumer's next path (drawing on the CPU) is its own.
+    ///
+    /// Err: as [`Instance::new`].
+    pub fn new_or_adapted(extensions: &[&CStr]) -> Result<(Instance, InstancePath), Error> {
+        let normal = Instance::new(extensions)?;
+        let passes = |instance: &Instance| {
+            instance
+                .physical_devices()
+                .map(|all| all.iter().any(|d| d.check().is_ok()))
+                .unwrap_or(false)
+        };
+        if passes(&normal) {
+            return Ok((normal, InstancePath::Normal));
+        }
+        // SAFETY: the system's loader; it stays loaded for the rest of the process (forgotten below).
+        let Ok(entry) = (unsafe { load(None) }) else {
+            return Ok((normal, InstancePath::Normal));
+        };
+        let Ok(adapter) = metal2vulkan_adapter::install(
+            entry.static_fn().get_instance_proc_addr,
+            metal2vulkan_adapter::Mask::default(),
+        ) else {
+            return Ok((normal, InstancePath::Normal));
+        };
+        // SAFETY: the adapter's entry answers like a driver's; the loader behind it is never
+        // unloaded, so it stays loaded for as long as the instance lives.
+        let adapted = unsafe { Instance::from_driver(adapter.get_instance_proc_addr(), extensions) };
+        std::mem::forget(entry);
+        match adapted {
+            Ok(instance) if passes(&instance) => {
+                eprintln!(
+                    "metal2vulkan: this GPU's driver is older than Vulkan 1.3; running through the \
+                     experimental adapter layer (not verified on this hardware)"
+                );
+                Ok((instance, InstancePath::Adapted))
+            }
+            _ => Ok((normal, InstancePath::Normal)),
+        }
+    }
+}
+
 /// The Vulkan loader's standard names on this platform, in the order [`load`] tries them through
 /// the system's library search.
 const LOADER_NAMES: &[&str] = if cfg!(windows) {

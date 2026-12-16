@@ -1,0 +1,24 @@
+[package]
+name = "metal2vulkan-adapter"
+version = "0.2.0"
+edition.workspace = true
+rust-version.workspace = true
+# This crate is written from the Vulkan specification alone and is MIT: it depends on no other
+# crate of this workspace and no file of it is derived from one.
+license = "MIT"
+authors = ["ASoftware contributors"]
+description = "A Vulkan 1.3 adapter for drivers that expose only Vulkan 1.1 or 1.2 (experimental)"
+publish = false
+autobins = false
+autoexamples = false
+
+[lib]
+name = "metal2vulkan_adapter"
+path = "src/lib.rs"
+
+[dependencies]
+# The Vulkan API. Nothing is linked at build time.
+ash = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+ash = { workspace = true, features = ["std", "loaded", "debug"] }

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/metal2vulkan",
+    "crates/metal2vulkan-adapter",
     "crates/metal2vulkan-air",
     "crates/metal2vulkan-conformance",
     "crates/metal2vulkan-devtools",
