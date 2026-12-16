@@ -287,7 +287,6 @@ mod serde_round_trips {
             two_plane_handles: true,
             input_attachments: BTreeMap::from([(0, SampledType::Float), (2, SampledType::Uint)]),
             tile_image_attachments: true,
-            unattached_reads: BTreeSet::from([3]),
             dual_source_blends: BTreeMap::from([(
                 1,
                 crate::pipeline::DualSourceBlend::of(
