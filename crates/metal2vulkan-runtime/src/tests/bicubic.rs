@@ -70,7 +70,7 @@ mod on_device {
         ));
         each_device("bicubic_texels", |name, _, device| {
             let _grants = [
-                (IndexClass::Texture, 1, ARMS.len() as u32 + 1),
+                (IndexClass::Texture, 1, ARMS.len() as u32 + 2),
                 (IndexClass::Sampler, CONSTEXPR, 1),
             ]
             .map(|(class, first, count)| {
@@ -102,6 +102,12 @@ mod on_device {
                 &device,
                 PixelFormat::RGBA8UnormSRGB,
                 ARMS.len() as u32 + 1,
+            );
+            let integer = texture(
+                name,
+                &device,
+                PixelFormat::RGBA8Uint,
+                ARMS.len() as u32 + 2,
             );
             let mut buffers = Buffers::new(&device);
             let (coords, out) = (
@@ -145,23 +151,41 @@ mod on_device {
                     );
                 }
             }
-            // An sRGB texture at slot 3 is refused, the slot and the format named.
+            // An sRGB texture at slot 3 takes its family's word (normalized unsigned, the sum
+            // clamped into `[0, 1]`): each tap the device's decode of its code.
             call(encoder.set_texture(Some(&srgb), 3));
+            call(encoder.dispatch_threads([4, 1, 1], [4, 1, 1]));
+            let (push, block) = (encoder.pushed().to_vec(), encoder.blocked().to_vec());
+            let (bytes, place) = match at[3] {
+                Place::Push(place) => (&push, place as usize),
+                Place::Block(place) => (&block, place as usize),
+            };
+            let word = u32::from_le_bytes(bytes[place..place + 4].try_into().unwrap());
+            assert_eq!(
+                Some(word),
+                bicubic_texels_word(PixelFormat::RGBA8UnormSRGB, TextureSwizzleChannels::DEFAULT),
+                "{name}: an sRGB texture's word"
+            );
+            assert_eq!(word & 0xf, UNORM, "{name}: the arm");
+            // The device's arithmetic, not the exact grid of the 8-bit unsigned formats (bit 8).
+            assert_eq!(word & 1 << 8, 0, "{name}");
+            // A format of no measured family at slot 3 is refused, the slot and the format named.
+            call(encoder.set_texture(Some(&integer), 3));
             let refused = encoder.dispatch_threads([4, 1, 1], [4, 1, 1]);
             let Err(Error::Unsupported(gap)) = refused else {
-                panic!("{name}: an sRGB texture's bicubic sample: {refused:?}");
+                panic!("{name}: an integer texture's bicubic sample: {refused:?}");
             };
             assert_eq!(
                 gap,
                 Gap::BicubicTexels {
                     slot: 3,
-                    pixel_format: PixelFormat::RGBA8UnormSRGB
+                    pixel_format: PixelFormat::RGBA8Uint
                 },
                 "{name}"
             );
             let text = gap.to_string();
             assert!(
-                text.contains("texture slot 3") && text.contains("RGBA8UnormSRGB"),
+                text.contains("texture slot 3") && text.contains("RGBA8Uint"),
                 "{name}: {text}"
             );
             encoder.end_encoding();
