@@ -1209,6 +1209,70 @@ fn without_the_pixel_interlock_a_sample_rate_group_is_refused() {
     }
 }
 
+/// Where the consumer takes groups without the interlock
+/// (`DeviceDescription::raster_order_groups_without_interlock`, as a runtime under its small floor
+/// does), a device without the pixel interlock builds a function in a raster order group with no
+/// interlock mode or instruction, records the note, and passes L3. A device with the interlock
+/// interlocks as it did, whatever the description asks, and records nothing.
+#[test]
+fn a_group_taken_without_the_interlock_is_built_unordered_and_says_so() {
+    let Some(bc) = fixture("fragment_rog") else {
+        return;
+    };
+    let note = PrecisionNote::RasterOrderGroupWithoutInterlock;
+    let taken = |interlock: bool| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../metal2vulkan-validation/profiles/moltenvk-m3.json");
+        let text = std::fs::read_to_string(path).expect("profile");
+        let mut desc = DeviceDescription::from_khronos_json(&text, None).expect("description");
+        if !interlock {
+            assert!(desc
+                .features
+                .remove(&VkFeature::FragmentShaderPixelInterlock));
+        }
+        desc.raster_order_groups_without_interlock = true;
+        let device = Device::from_queries(desc).expect("device");
+        device.profile().clone()
+    };
+    let p = taken(false);
+    assert!(p.fields().fragment.groups_without_interlock);
+    for entry in ["rog_buffer", "rog_discard", "rog_loop", "rog_sample"] {
+        let what = format!("{entry} without the interlock");
+        let (_, m) = typed_module(&bc, entry, &p).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let modes = &m.entry().modes;
+        assert!(!modes.iter().any(|mode| mode.is_interlock()), "{what}");
+        for f in m.functions() {
+            for &b in &f.blocks {
+                for n in &m.blocks()[b.index()].insts {
+                    assert!(
+                        !matches!(n.inst, Inst::BeginInterlock | Inst::EndInterlock),
+                        "{what}: an interlock instruction"
+                    );
+                }
+            }
+        }
+        let a = compile(&bc, entry, &p).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(a.precision.contains(&note), "{what}: {:?}", a.precision);
+        assert!(
+            !a.requirements
+                .features
+                .contains(&VkFeature::FragmentShaderPixelInterlock),
+            "{what}"
+        );
+        link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{what}: L3: {e}"));
+    }
+    // A group of color outputs alone asked for no interlock: nothing is lost, nothing is said.
+    let a = compile(&bc, "rog_output", &p).expect("rog_output");
+    assert!(!a.precision.contains(&note), "rog_output: {:?}", a.precision);
+    // The same description on a device with the interlock.
+    let p = taken(true);
+    assert!(!p.fields().fragment.groups_without_interlock);
+    let (_, m) = typed_module(&bc, "rog_buffer", &p).expect("rog_buffer");
+    check_interlocked(&m, ExecMode::PixelInterlockOrdered, "rog_buffer interlocked");
+    let a = compile(&bc, "rog_buffer", &p).expect("rog_buffer");
+    assert!(!a.precision.contains(&note), "{:?}", a.precision);
+}
+
 /// A loop in a raster order group runs inside the interlocked body, which the entry calls once
 /// between `Begin` and `End`.
 #[test]

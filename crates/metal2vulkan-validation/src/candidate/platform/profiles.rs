@@ -953,6 +953,9 @@ fn bound(path: &[String]) -> Option<Bound> {
         // the runtime, so a profile's must be within the device's.
         ["allocation", "max_memory_allocation_size" | "max_buffer_size"] => Bound::AtMost,
         ["subgroup", "size"] => Bound::Execution,
+        // The consumer's choice of how a raster order group is built on a device without the
+        // interlock: no capacity of the device, so not compared.
+        ["raster_order_groups_without_interlock"] => Bound::Execution,
         ["subgroup", "min_size"] => Bound::OptionalMinimum,
         ["subgroup", "max_size" | "max_compute_workgroup_subgroups"] => Bound::AtMost,
         ["subgroup", "supported_stages" | "supported_operations" | "required_size_stages"] => {

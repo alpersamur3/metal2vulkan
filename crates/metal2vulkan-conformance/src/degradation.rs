@@ -182,6 +182,8 @@ pub enum Degradation {
     ExtendedRangeFetch,
     /// [`PrecisionNote::UndefinedFetchInHelpers`].
     UndefinedFetchInHelpers,
+    /// [`PrecisionNote::RasterOrderGroupWithoutInterlock`].
+    RasterOrderGroupWithoutInterlock,
 }
 
 impl Degradation {
@@ -272,6 +274,7 @@ impl Degradation {
         Degradation::PlaneSampleConversion,
         Degradation::ExtendedRangeFetch,
         Degradation::UndefinedFetchInHelpers,
+        Degradation::RasterOrderGroupWithoutInterlock,
     ];
 
     /// The kind's code, `metal2vulkan-degrade-<kind>`: its precision note's, which the translator
@@ -370,6 +373,9 @@ impl Degradation {
             Degradation::PlaneSampleConversion => PrecisionNote::PlaneSampleConversion,
             Degradation::ExtendedRangeFetch => PrecisionNote::ExtendedRangeFetch,
             Degradation::UndefinedFetchInHelpers => PrecisionNote::UndefinedFetchInHelpers,
+            Degradation::RasterOrderGroupWithoutInterlock => {
+                PrecisionNote::RasterOrderGroupWithoutInterlock
+            }
         }
     }
 
@@ -463,6 +469,9 @@ impl Degradation {
             PrecisionNote::PlaneSampleConversion => Degradation::PlaneSampleConversion,
             PrecisionNote::ExtendedRangeFetch => Degradation::ExtendedRangeFetch,
             PrecisionNote::UndefinedFetchInHelpers => Degradation::UndefinedFetchInHelpers,
+            PrecisionNote::RasterOrderGroupWithoutInterlock => {
+                Degradation::RasterOrderGroupWithoutInterlock
+            }
         }
     }
 }

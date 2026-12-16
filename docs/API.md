@@ -1121,7 +1121,9 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
   extended-range attachment holds, and a blend no Vulkan state gives on an attachment held with
   its channels rotated. A raster order group on a color input, or on a color output of an
   attachment the function reads, orders that read alone and takes no interlock; a group on
-  anything else needs the pixel interlock (`Unsupported{RasterOrderGroups}`). A `[[stencil]]` output uses
+  anything else needs the pixel interlock (`Unsupported{RasterOrderGroups}`), or, where the
+  consumer chose it (`DeviceDescription::raster_order_groups_without_interlock`) on a device
+  without the interlock, is built unordered (`raster-order-group-without-interlock`). A `[[stencil]]` output uses
   `VK_EXT_shader_stencil_export`; on a device without it the function discards a fragment whose
   output lacks the bit its push field names (`PushField::StencilBit`, every fragment kept at 8 or
   more) and states `RuntimeFact::StencilBitDraws`: the runtime draws each draw once and then once
@@ -2105,6 +2107,15 @@ category, and says what makes an operation carry the note and what may differ. E
   helper. The read is coherent, in rasterization order, so it records no
   `unordered-fetch-within-draw`; the read through the attachment's texture or its input
   attachment, defined in a helper, records no `undefined-fetch-in-helpers`.
+- `metal2vulkan-degrade-raster-order-group-without-interlock` (precision).
+  `PrecisionNote::RasterOrderGroupWithoutInterlock`: A fragment function names a raster order
+  group that needs the pixel interlock (on memory it reads and writes) and is built without one,
+  the consumer's choice on a device that has none
+  (`DeviceDescription::raster_order_groups_without_interlock`). Metal runs the group's accesses of
+  the fragments that cover a pixel one fragment after another, in primitive order; here nothing
+  orders them, so one fragment may read the memory from before another's write and their
+  read-modify-writes may leave one application or parts of both. Exact where no two fragments of
+  a pass that access the group's memory cover the same pixel.
 - `metal2vulkan-degrade-fp8-value` (precision). `PrecisionNote::Fp8Value`: An 8-bit float converts
   to an integer from the format's documented value with Metal's saturating float-to-integer rule,
   where Metal's device here answers otherwise: Metal on Apple M3 compiles these reads but extends

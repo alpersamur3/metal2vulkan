@@ -612,13 +612,17 @@ pub struct DescriptorCaps {
 
 /// Fragment-stage and fixed-function capabilities ([`DeviceProfile::fragment`]). Each field is the
 /// Vulkan feature or extension of that name (`shaderStencilExport` for `stencil_export`,
-/// `shaderClipDistance` for `clip_distance`, ...), enabled.
+/// `shaderClipDistance` for `clip_distance`, ...), enabled, but `groups_without_interlock`, which
+/// is the consumer's choice
+/// ([`DeviceDescription::raster_order_groups_without_interlock`](crate::device::DeviceDescription::raster_order_groups_without_interlock))
+/// on a device without `pixel_interlock`, and false on one with it.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FragmentCaps {
     pub demote_to_helper: bool,
     pub terminate_invocation: bool,
     pub pixel_interlock: bool,
+    pub groups_without_interlock: bool,
     pub barycentric: bool,
     pub stencil_export: bool,
     pub sample_rate_shading: bool,

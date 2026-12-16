@@ -22,6 +22,11 @@
 //!   need `dualSrcBlend` and an attachment below `maxFragmentDualSrcAttachments`); on `BGR10_XR`,
 //!   the destination alpha (1) and one minus it (0). `BGR10_XR`'s output alpha is 1, so its two
 //!   alpha bits are written as ones, as Metal writes them.
+//!   On a device without `dualSrcBlend` a `BGR10_XR` or `BGRA10_XR` blend that would read the
+//!   second output is the function's own instead, over its ordered read of the attachment
+//!   ([`shader_blend_supported`], `lower::stage_io::extended_unorm_color`), and link gives it no
+//!   blend; where the function has no such read the blend keeps its refusal
+//!   (`Unsupported{DualSourceBlending}`).
 //! - **Refused** (`NotImplemented(Format)`): every other factor (a destination color, a
 //!   `BGRA10_XR` destination alpha, the blend color, a saturated source alpha Vulkan would read
 //!   against the image's alpha bits, and any factor of Metal's own second output, whose value
@@ -309,6 +314,34 @@ pub(crate) fn covered(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
     reads(pf, b, false).is_some()
 }
 
+/// Whether link's blend of Metal's blend `b` at an attachment of `pf` reads a destination factor
+/// from a second output (the source's color, or its alpha where the first output's alpha lane
+/// does not carry it) on a device that blends from none: `p` has no `dualSrcBlend`, so
+/// [`extended_blend_for`] refuses the blend there (`Unsupported{DualSourceBlending}`). False for
+/// a blend that is not covered, and for one whose factors Vulkan reads without a second output.
+/// `first_alpha` is [`extended_blend_for`]'s.
+pub(crate) fn lacks_second_output(
+    pf: PixelFormat,
+    b: &ExtendedUnormBlend,
+    first_alpha: bool,
+    p: &DeviceProfile,
+) -> bool {
+    !p.fields().fragment.dual_src_blend
+        && reads(pf, b, first_alpha).is_some_and(|(reads, _)| {
+            reads.iter().any(|r| matches!(r, Read::Synthesized(..)))
+        })
+}
+
+/// The refusal of a blend Vulkan gives only from a second output, on a device without dual-source
+/// blending, where the function cannot blend it itself either.
+pub(crate) fn needs_second_output() -> Error {
+    Unsupported::needs(
+        Feature::DualSourceBlending,
+        Capability::Feature(VkFeature::DualSrcBlend),
+    )
+    .into()
+}
+
 /// Two-plane RGB multiply. The separate alpha plane keeps Metal's alpha equation.
 pub(crate) fn plane_multiply(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
     pf == PixelFormat::RGB10A82PXR10
@@ -358,14 +391,42 @@ fn shader_blend_factor(f: BlendFactor) -> bool {
 /// Whether an attachment of `pf` (`RGB10A8_2P_XR10` or `BGR10_XR`, whose image holds identity
 /// RGB channels in `A2R10G10B10_UNORM_PACK32` and is readable in place through an ordered input
 /// attachment) can lower Metal's RGB blend `b` in the fragment shader when fixed-function Vulkan
-/// blending does not cover it (`!covered(pf, b)`). `RGB10A8_2P_XR10`'s alpha plane still blends
-/// natively through [`plane_blend`].
-pub(crate) fn shader_blend_supported(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
-    if !matches!(pf, PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR) {
+/// blending on `p` does not give it: it is not covered (`!covered(pf, b)`), or it is covered
+/// through a second output the device does not blend from ([`lacks_second_output`], with
+/// `first_alpha` as [`extended_blend_for`]'s). `RGB10A8_2P_XR10`'s alpha plane still blends
+/// natively through [`plane_blend`]. The lowering and link ask it alike, so the function that
+/// blends is the one link gives no blend.
+///
+/// A `BGRA10_XR` attachment, whose image exchanges red and blue and holds Metal's alpha, takes
+/// the function's blend for the second case alone, a covered blend whose second output the
+/// device lacks: the function then evaluates Metal's alpha equation beside the color's. A
+/// `BGRA10_XR` blend that is not covered stays refused, on every device.
+pub(crate) fn shader_blend_supported(
+    pf: PixelFormat,
+    b: &ExtendedUnormBlend,
+    first_alpha: bool,
+    p: &DeviceProfile,
+) -> bool {
+    if !matches!(
+        pf,
+        PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR | PixelFormat::BGRA10XR
+    ) {
         return false;
     }
-    if covered(pf, b) {
+    let second = lacks_second_output(pf, b, first_alpha, p);
+    if covered(pf, b) && !second {
         return false;
+    }
+    if four(pf) {
+        // Covered, so each factor of both terms is one the function evaluates; the alpha term's
+        // are checked as the color term's are below.
+        if !second
+            || (weighs(b.alpha_operation)
+                && !(shader_blend_factor(b.source_alpha)
+                    && shader_blend_factor(b.destination_alpha)))
+        {
+            return false;
+        }
     }
     if b.rgb_operation == BlendOperation::Unspecialized {
         return false;
@@ -572,11 +633,7 @@ pub(crate) fn extended_blend_for(
         alpha_op,
     };
     if state.reads_second_output() && !p.fields().fragment.dual_src_blend {
-        return Err(Unsupported::needs(
-            Feature::DualSourceBlending,
-            Capability::Feature(VkFeature::DualSrcBlend),
-        )
-        .into());
+        return Err(needs_second_output());
     }
     // The second output holds Metal's color and alpha in the image's channels.
     let lanes = synthesized.then(|| match four(pf) {

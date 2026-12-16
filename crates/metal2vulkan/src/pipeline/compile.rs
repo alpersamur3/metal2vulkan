@@ -3190,8 +3190,14 @@ fn lower_bounded<K>(
     );
     let mut requirements = module.requirements.clone();
     // A blend the function evaluates itself reads the destination in the order a fixed-function
-    // blend takes it (`lower::stage_io::dual_blend`), as the ordered add does.
+    // blend takes it (`lower::stage_io::dual_blend`, and an extended-range attachment's,
+    // `lower::stage_io::extended_unorm_color`), as the ordered add does.
     if !plan.families.stage_io.dual_blends.is_empty()
+        || !plan
+            .families
+            .stage_io
+            .extended_unorm_shader_blends
+            .is_empty()
         || interface
             .io
             .color_writes

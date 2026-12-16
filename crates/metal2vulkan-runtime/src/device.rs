@@ -657,7 +657,8 @@ impl Device {
             None => capabilities,
         };
         // SAFETY: `raw` is the instance's, which was made at the floor's version.
-        let description = unsafe { description(vk_instance, raw, &capabilities) }?;
+        let description =
+            unsafe { description(vk_instance, raw, &capabilities, instance.small_floor()) }?;
         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
         let description = match options.described {
             Some(described) => described(description),
@@ -1774,16 +1775,29 @@ fn join(core: &Arc<Core>, threads: Threads) {
 /// # Safety
 ///
 /// `raw` is a physical device of `instance`, which was made at [`floor::VERSION`].
+///
+/// `small_floor` is the floor its instance checks devices under
+/// ([`Instance::small_floor`](crate::Instance::small_floor)). Under the small floor a fragment
+/// function's raster order group on memory it reads and writes is built without the interlock
+/// where the device has none (`DeviceDescription::raster_order_groups_without_interlock`): a
+/// device the small floor is for (ARM's Mali-G78) reports no `fragmentShaderPixelInterlock`, and
+/// a system's own compositor keeps such a group, so the refusal would leave its guest without a
+/// screen. Under the floor the refusal stays.
 unsafe fn description(
     instance: &ash::Instance,
     raw: vk::PhysicalDevice,
     capabilities: &floor::Capabilities,
+    small_floor: bool,
 ) -> Result<DeviceDescription, Error> {
     // SAFETY: the caller's contract.
     let described =
         unsafe { DeviceDescription::query(instance, raw, ApiVersion::from_packed(floor::VERSION)) };
     described
         .and_then(|description| description.with_enabled(&floor::shader_enables(capabilities)))
+        .map(|mut description| {
+            description.raster_order_groups_without_interlock = small_floor;
+            description
+        })
         .map_err(Error::translation)
 }
 

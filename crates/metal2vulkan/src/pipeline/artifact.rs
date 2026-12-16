@@ -2131,6 +2131,20 @@ pub enum PrecisionNote {
     /// Validation derives no tolerance from it: a difference stays a mismatch, which the note
     /// explains.
     UndefinedFetchInHelpers,
+    /// A fragment function names a raster order group that needs the pixel interlock (on memory
+    /// it reads and writes: a buffer, a texture, an argument buffer's member) and is built without
+    /// one, the consumer's choice on a device that has none
+    /// ([`DeviceDescription::raster_order_groups_without_interlock`](crate::device::DeviceDescription::raster_order_groups_without_interlock)).
+    /// Metal runs the group's accesses of the fragments that cover a pixel one fragment after
+    /// another, in primitive order. Here nothing orders them: two fragments at one pixel may run
+    /// at once or in either order, so one may read the memory from before the other's write, and
+    /// their read-modify-writes may leave one application or parts of both. Exact where no two
+    /// fragments of a pass that access the group's memory cover the same pixel (one fullscreen
+    /// triangle, a rectangle of two triangles, disjoint quads, each drawn once); every other
+    /// order is the device's.
+    ///
+    /// Validation derives no tolerance from it: a difference stays a mismatch for review.
+    RasterOrderGroupWithoutInterlock,
 }
 
 impl PrecisionNote {
@@ -2274,6 +2288,9 @@ impl PrecisionNote {
             PrecisionNote::ExtendedRangeFetch => "metal2vulkan-degrade-extended-range-fetch",
             PrecisionNote::UndefinedFetchInHelpers => {
                 "metal2vulkan-degrade-undefined-fetch-in-helpers"
+            }
+            PrecisionNote::RasterOrderGroupWithoutInterlock => {
+                "metal2vulkan-degrade-raster-order-group-without-interlock"
             }
         }
     }

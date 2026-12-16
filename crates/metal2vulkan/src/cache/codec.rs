@@ -1431,6 +1431,7 @@ codec_enum! {
         PlaneSampleConversion,
         ExtendedRangeFetch,
         UndefinedFetchInHelpers,
+        RasterOrderGroupWithoutInterlock,
     }
     BindingSource {
         Buffer(f0), Synthetic { stage, binding }, IdentityArray,

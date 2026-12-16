@@ -280,7 +280,12 @@ pub fn finish(cx: &mut SelectCx<'_>, m: &mut Meter) -> Result<(), Error> {
     }
     coverage::finish(cx)?;
     let interlock = if rog::declared(cx) {
-        Some(rog::mode(cx)?)
+        let mode = rog::mode(cx)?;
+        if mode.is_none() {
+            cx.precision
+                .insert(PrecisionNote::RasterOrderGroupWithoutInterlock);
+        }
+        mode
     } else {
         None
     };

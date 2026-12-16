@@ -435,6 +435,8 @@ pub fn graphics_state(
                                 if !crate::pipeline::extended_blend::shader_blend_supported(
                                     a.pixel_format,
                                     &b,
+                                    first_alpha,
+                                    p,
                                 ) || !p.fields().enabled.features.contains(
                                     &crate::device::requirements::VkFeature::RasterizationOrderColorAttachmentAccess,
                                 ) {

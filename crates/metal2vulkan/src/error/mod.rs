@@ -1584,7 +1584,9 @@ pub enum VaryingCause {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RuntimeInput {
-    /// An additive R32Float output requires its ordered subpass input.
+    /// A color output the function blends itself requires its ordered subpass input: an additive
+    /// R32Float output, and a blend that reads a second output on a device without dual-source
+    /// blending.
     OrderedColorInput,
     /// The format of a storage texture on a profile that cannot access it without one: the
     /// slot's `StorageImageChoice`.

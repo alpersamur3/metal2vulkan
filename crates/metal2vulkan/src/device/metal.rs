@@ -275,7 +275,8 @@ fn unsupported_features(profile: &DeviceProfile) -> Vec<Unsupported> {
             feature(VkFeature::ShaderFloat64),
         ));
     }
-    if !f.fragment.pixel_interlock {
+    // A group built without the interlock (the consumer's choice) refuses on no pipeline.
+    if !f.fragment.pixel_interlock && !f.fragment.groups_without_interlock {
         out.push(Unsupported::needs_any_of(
             Feature::RasterOrderGroups,
             vec![vec![feature(VkFeature::FragmentShaderPixelInterlock)]],

@@ -272,8 +272,9 @@ impl UlpTable {
 ///   holds the draw's `half`, within half a code but at a NaN: a difference is a mismatch for
 ///   review.
 /// - `HalfOutputPrecision`, `DevicePointSize`, `LoopedSampleOutputs`, `NativeLogicOperation`,
-///   `UnorderedFetchWithinDraw` and `UndefinedFetchInHelpers`: [`Allowance::Recorded`]. Each
-///   note's documentation keeps a difference a mismatch for review.
+///   `UnorderedFetchWithinDraw`, `UndefinedFetchInHelpers` and
+///   `RasterOrderGroupWithoutInterlock`: [`Allowance::Recorded`]. Each note's documentation
+///   keeps a difference a mismatch for review.
 /// - `DeviceDenormals`: [`Allowance::DenormalBoundary`]. The device's own arithmetic at the
 ///   denormal boundary: Metal flushes before rounding on some operations (a product, a fused
 ///   multiply-add, `dot` and `mix` whose exact result lies just below `2^-126` answer a zero,
@@ -353,6 +354,7 @@ pub fn allowance(note: PrecisionNote) -> Allowance {
         | N::LoopedSampleOutputs
         | N::UnorderedFetchWithinDraw
         | N::UndefinedFetchInHelpers
+        | N::RasterOrderGroupWithoutInterlock
         | N::NativeLogicOperation => Allowance::Recorded,
         N::GradFromBias
         | N::DeviceTranscendentals

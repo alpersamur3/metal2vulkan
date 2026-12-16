@@ -212,6 +212,9 @@ fn derive_fields(desc: &DeviceDescription) -> ProfileFields {
         demote_to_helper: has(VkFeature::ShaderDemoteToHelperInvocation),
         terminate_invocation: has(VkFeature::ShaderTerminateInvocation),
         pixel_interlock: has(VkFeature::FragmentShaderPixelInterlock),
+        // The consumer's choice, which a device with the interlock does not take.
+        groups_without_interlock: desc.raster_order_groups_without_interlock
+            && !has(VkFeature::FragmentShaderPixelInterlock),
         barycentric: has(VkFeature::FragmentShaderBarycentric),
         stencil_export: ext(VkExtension::ExtShaderStencilExport),
         sample_rate_shading: has(VkFeature::SampleRateShading),

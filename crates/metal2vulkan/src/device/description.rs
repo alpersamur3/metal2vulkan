@@ -54,6 +54,16 @@ pub struct DeviceDescription {
     /// query, which an enable set that leaves the extension out keeps. Enabled, the extension is
     /// [`VkExtension::KhrFormatFeatureFlags2`] among the description's extensions.
     pub khr_format_feature_flags2: bool,
+    /// The consumer's choice, no fact of the device: a fragment function whose raster order group
+    /// needs the pixel interlock is built without one on a device that has none, where a
+    /// description that leaves this false refuses it (`Feature::RasterOrderGroups`). The function
+    /// then orders nothing between the fragments that cover a pixel
+    /// (`PrecisionNote::RasterOrderGroupWithoutInterlock`). A device with the interlock orders the
+    /// group as it does without the choice. No query fills it; a consumer whose guest must draw
+    /// on a device without the interlock sets it (the runtime does for an instance under its
+    /// small floor).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub raster_order_groups_without_interlock: bool,
     /// `VK_EXT_device_generated_commands`: `Some` with the device's
     /// `VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT` where the device supports the
     /// extension and its `deviceGeneratedCommands` feature, `None` otherwise.
@@ -169,6 +179,7 @@ impl DeviceDescription {
             formats: FormatSupport::default(),
             rgba4_opaque_black_swizzled: false,
             khr_format_feature_flags2: false,
+            raster_order_groups_without_interlock: false,
             generated_commands: None,
             allocation: AllocationLimits::default(),
         }

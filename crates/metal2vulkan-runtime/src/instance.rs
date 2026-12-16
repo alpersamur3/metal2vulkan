@@ -218,7 +218,8 @@ impl Instance {
     /// No Metal counterpart: whether this instance's devices are checked under the small floor (a
     /// guest that draws with less, which the host asks for with `M2V_SMALL_FLOOR` set in its
     /// environment) and not the floor. [`Instance::new`] and [`Instance::from_driver`] take the
-    /// host's request; [`Instance::new_or_adapted`] decides it by what passes.
+    /// host's request; [`Instance::new_or_adapted`] decides it by what passes, and behind the
+    /// adapter takes the small floor without the host's request where the floor has no device.
     pub fn small_floor(&self) -> bool {
         self.shared.small_floor.load(Ordering::Acquire)
     }
@@ -290,9 +291,33 @@ pub enum InstancePath {
     /// Experimental: it has not run on an older Mali GPU.
     Adapted {
         /// The devices are checked under the small floor ([`Instance::small_floor`]): none passed
-        /// the floor behind the adapter, and one passes the small floor the host asked for.
+        /// the floor behind the adapter, and one passes the small floor, whether or not the host
+        /// asked for it. A consumer whose guest cannot draw with that little reads it here and
+        /// takes its own next path.
         small_floor: bool,
     },
+}
+
+/// The floor an instance behind the adapter is checked under, by what its devices pass: the floor
+/// (`Some(false)`) where one passes it, the small floor (`Some(true)`) where none does and one
+/// passes that, `None` where none passes either. `under_small` is asked only where the floor has
+/// no device.
+fn adapted_floor(under_floor: bool, under_small: impl FnOnce() -> bool) -> Option<bool> {
+    if under_floor {
+        Some(false)
+    } else if under_small() {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn behind_the_adapter_the_small_floor_is_tried_where_the_floor_has_no_device() {
+    let unasked = || -> bool { panic!("the floor has a device") };
+    assert_eq!(adapted_floor(true, unasked), Some(false));
+    assert_eq!(adapted_floor(false, || true), Some(true));
+    assert_eq!(adapted_floor(false, || false), None);
 }
 
 impl Instance {
@@ -310,8 +335,11 @@ impl Instance {
     /// 1. the loader as it is, under the floor the host asks for ([`Instance::small_floor`]:
     ///    the floor, or the small floor where the host set `M2V_SMALL_FLOOR`);
     /// 2. behind the adapter, under the floor;
-    /// 3. behind the adapter, under the small floor, where the host asked for it
-    ///    ([`InstancePath::Adapted`] with `small_floor` true).
+    /// 3. behind the adapter, under the small floor ([`InstancePath::Adapted`] with `small_floor`
+    ///    true), which the host need not have asked for: the device this path exists for (ARM's
+    ///    Mali-G78, a Vulkan 1.1 driver) is below the floor behind the adapter too, and what is
+    ///    left to it otherwise is the consumer's CPU path. Its devices then draw as under a small
+    ///    floor the host asked for.
     ///
     /// `vouch` is the consumer's word for core features a driver does not report but runs
     /// correctly (`shaderInt64` of a Mali-G78 driver, for one), passed to the adapter
@@ -352,11 +380,8 @@ impl Instance {
         let Ok(instance) = adapted else {
             return Ok((normal, InstancePath::Normal));
         };
-        let small_floor = if passes(&instance, false) {
-            false
-        } else if floor::small() && passes(&instance, true) {
-            true
-        } else {
+        let Some(small_floor) = adapted_floor(passes(&instance, false), || passes(&instance, true))
+        else {
             return Ok((normal, InstancePath::Normal));
         };
         instance.shared.small_floor.store(small_floor, Ordering::Release);

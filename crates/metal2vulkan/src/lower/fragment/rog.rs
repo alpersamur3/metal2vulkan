@@ -46,7 +46,11 @@
 //! **Mode** ([`mode`]). `PixelInterlockOrderedEXT` where the profile has
 //! `fragmentShaderPixelInterlock`: it orders every invocation covering the pixel, which covers
 //! Metal's pixel- and sample-rate ordering. Otherwise the function is refused
-//! `Unsupported{RasterOrderGroups, AnyOf[[FragmentShaderPixelInterlock]]}`.
+//! `Unsupported{RasterOrderGroups, AnyOf[[FragmentShaderPixelInterlock]]}`, but where the consumer
+//! chose to take such a group without the interlock
+//! (`DeviceDescription::raster_order_groups_without_interlock`): there the function is built as
+//! one that names no group, its body called outside any critical section and its discards in
+//! their plain forms, and records `PrecisionNote::RasterOrderGroupWithoutInterlock`.
 
 use std::collections::BTreeSet;
 
@@ -132,15 +136,20 @@ pub(super) fn declared(cx: &SelectCx<'_>) -> bool {
     false
 }
 
-/// The interlock mode of a function in a raster order group, or its refusal. Called once the
-/// stage interface is planned (`fragment::finish`).
-pub(super) fn mode(cx: &SelectCx<'_>) -> Result<ExecMode, Error> {
+/// The interlock mode of a function in a raster order group, `None` where the function is built
+/// without an interlock (the consumer's choice on a device that has none: the caller records the
+/// note), or its refusal. Called once the stage interface is planned (`fragment::finish`).
+pub(super) fn mode(cx: &SelectCx<'_>) -> Result<Option<ExecMode>, Error> {
     if cx.stage != Stage::Fragment {
         // Metal orders raster order groups between fragments only.
         return Err(Unsupported::not_implemented(Feature::RasterOrderGroups).into());
     }
-    if cx.profile.fields().fragment.pixel_interlock {
-        return Ok(ExecMode::PixelInterlockOrdered);
+    let fragment = &cx.profile.fields().fragment;
+    if fragment.pixel_interlock {
+        return Ok(Some(ExecMode::PixelInterlockOrdered));
+    }
+    if fragment.groups_without_interlock {
+        return Ok(None);
     }
     Err(Unsupported::needs_any_of(
         Feature::RasterOrderGroups,

@@ -5612,6 +5612,15 @@ cache is answered compile-required on both.
   target image takes none, is `DrawKind::FetchedAttachment`. A draw from an indirect command
   buffer reads a blend color of zero. The function's blend colour field adds 16 bytes to its
   push block where a factor names it.
+- On the same device (no `dualSrcBlend`, the ordered colour access enabled), a blend into a
+  `BGR10_XR` or `BGRA10_XR` attachment that Vulkan's blend would take from a second output the
+  function writes for it (a destination factor of the source's colour, and on `BGRA10_XR` of the
+  source's alpha: source-over among them) is evaluated in the fragment function over its in-place
+  read of the attachment, colour and, on `BGRA10_XR`, Metal's alpha equation, with Vulkan's blend
+  off (`ExtendedRangeBlend`, `ExtendedRangeFetch`). The pipeline draws in a pass of the own inputs
+  form alone. Without the ordered colour access the refusal naming `dualSrcBlend` stays. Compiled
+  and validated on a described device; not run on a device, and Metal's own blend of these formats
+  is not measured against it.
 - On a device that does not list `VK_EXT_shader_stencil_export`, a fragment function's `[[stencil]]`
   output is drawn by bits (`RuntimeFact::StencilBitDraws`). Each draw through its state is drawn
   once under the stencil reference 0, then once for each bit of the low 8 of the write masks of the
@@ -5676,7 +5685,8 @@ cache is answered compile-required on both.
   function's raster order group on memory it reads and writes is refused at creation, an
   `Error::Translation` naming `RasterOrderGroups` and `fragmentShaderPixelInterlock`. Of the venues
   run, KosmicKrisp on the M3 Max and RADV on the RX 550 list neither the extension nor the feature
-  (vulkaninfo).
+  (vulkaninfo). An instance under the small floor builds the function without the interlock instead
+  and records `RasterOrderGroupWithoutInterlock` (Pixel interlock, under Floor): not run on a device.
 - A fragment function that reads `[[sample_mask, post_depth_coverage]]`, the coverage after the
   early depth and stencil tests, is refused at creation on every device, an `Error::Translation`
   naming `PostDepthCoverage` (`NotImplemented`). Vulkan's one form for it is
@@ -7507,10 +7517,15 @@ interlock (`PixelInterlockOrderedEXT`), after every earlier fragment of its pixe
 the group. Where the device lists `VK_EXT_fragment_shader_interlock` and reports the feature below,
 device creation enables both, and the translator builds the function; elsewhere it refuses the
 function at creation, an `Error::Translation` naming `RasterOrderGroups` (Known gaps of render
-pipeline states). The interlock chooses no other form: a framebuffer fetch, a stencil output, an
-imageblock and a blend the function computes take the forms, or the refusals, they take on a device
-without it, and a group on a colour attachment alone takes the fetch's own ordering (Known gaps of
-render encoders). No other feature of the extension is enabled.
+pipeline states). One instance takes the group without the interlock: an instance under the small
+floor (`Instance::small_floor`, a driver below the floor that the adapter stands in for) builds the
+function as one that names no group, on a device without the feature, and the function's precision
+notes say so (`RasterOrderGroupWithoutInterlock`): nothing orders the group's accesses between the
+fragments of a pixel, so the result is Metal's only where no two fragments of a pass that touch the
+group's memory cover the same pixel. The interlock chooses no other form: a framebuffer fetch, a
+stencil output, an imageblock and a blend the function computes take the forms, or the refusals,
+they take on a device without it, and a group on a colour attachment alone takes the fetch's own
+ordering (Known gaps of render encoders). No other feature of the extension is enabled.
 
 | Pixel-interlock feature | Structure | Used for |
 |---|---|---|
