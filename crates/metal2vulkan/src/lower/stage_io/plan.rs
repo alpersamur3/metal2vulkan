@@ -3041,6 +3041,8 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
     // (the requirement derivation adds it for every such store; refuse it here with its name).
     // Vulkan's stage store features name no task or mesh stage, and the emulation runs object
     // and mesh functions as compute entries: their stores need none.
+    cx.families.stage_io.fold_samples =
+        cx.stage == Stage::Fragment && cx.profile.folds_two_samples();
     let leaf = &cx.profile.fields().leaf;
     let store = match cx.stage {
         Stage::Vertex => Some((

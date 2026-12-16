@@ -58,7 +58,7 @@ order, and a lower one never overrides a higher one.
    limit and memory-type queries. Product code holds no vendor, device or driver ID, and no
    runtime policy switch. A test enforces this for `metal2vulkan-runtime`. One form means one form per
    Vulkan capability: where the floor cannot require a feature, that feature's query may choose a
-   second form, for fifteen only: 16-bit floats, storage-image reads without a format, 64-bit
+   second form, for sixteen only: 16-bit floats, storage-image reads without a format, 64-bit
    atomics, 64-bit floats, SIMD groups (the subgroup size range with its stages and operations,
    and maximal reconvergence), unified memory (decided by
    Vulkan's physical device type alone: one copy of a Managed buffer on an integrated or CPU
@@ -131,7 +131,17 @@ order, and a lower one never overrides a higher one.
    an 8-bit sRGB format's to the codes of the sRGB transfer in `f64`; a device that renders the
    format renders it in its own; the mutable flag's cost on such a texture's sampled reads,
    unmeasured, and the sRGB clear's codes, which Metal's twelve-bit table may store otherwise, are
-   recorded as a known gap), and Shared memory's host
+   recorded as a known gap), two-sample storage (a device whose framebuffer color, depth and
+   stencil sample counts list 4 and not 2, as Vulkan requires 1 and 4 and leaves 2 optional,
+   answers `supportsTextureSampleCount:` yes for 2 as a Mac does and stores a 2-sample texture and
+   rasterizes a 2-sample pass as 4 Vulkan samples: Metal's sample `i` is Vulkan's `i`, Vulkan's 2
+   and 3 repeat 0 and 1, the four lie at Metal's two positions in pairs where the device lists
+   VK_EXT_sample_locations, and a shader folds its `[[sample_id]]` and `[[sample_mask]]` input and
+   expands its `[[sample_mask]]` output and the pipeline's private sample mask; a device that lists
+   2 stores it as 2. The four samples' memory, the pass's coverage and resolve being the four's
+   where the device lists no sample locations or the pass has a depth attachment, a memory-writing
+   fragment function's runs once per Vulkan sample, and a texture's `get_num_samples()` answering
+   4, are recorded as a known gap), and Shared memory's host
    coherence (decided by the host-coherent flag of the memory type
    Shared takes, the first host-visible, host-cached type a buffer can use, a host-coherent one
    first: a device whose type has it makes no flush or invalidate call; on a device whose type is

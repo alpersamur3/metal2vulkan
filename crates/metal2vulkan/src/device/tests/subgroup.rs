@@ -681,7 +681,13 @@ fn no_profile_answers_more_than_an_apple_gpu() {
         );
         assert_eq!(m.max_threadgroup_memory_length, 32 * 1024, "{stem}");
         let renders = both & l.framebuffer_stencil_sample_counts;
-        assert_eq!(m.raster_sample_counts, renders & metal, "{stem}");
+        // A device with 4 and not 2 answers yes for 2 as a Mac does, storing it as 4.
+        let two = match dev.profile().folds_two_samples() {
+            true => vk::SampleCountFlags::COUNT_2,
+            false => vk::SampleCountFlags::empty(),
+        };
+        assert_eq!(m.raster_sample_counts, (renders & metal) | two, "{stem}");
+        assert_eq!(m.folds_two_samples, !two.is_empty(), "{stem}");
         assert_eq!(m.max_texture_dimension_2d, 16_384, "{stem}");
     }
     let pascal = device("nvidia-pascal-linux");
@@ -690,11 +696,20 @@ fn no_profile_answers_more_than_an_apple_gpu() {
         [1024, 1024, 1024]
     );
     let lavapipe = device("lavapipe");
+    // Lavapipe lists 1, 4 and 8 and no 2: Metal's 2 is stored and rasterized as Vulkan's 4.
     assert_eq!(
         lavapipe.metal_properties().raster_sample_counts,
         vk::SampleCountFlags::COUNT_1
+            | vk::SampleCountFlags::COUNT_2
             | vk::SampleCountFlags::COUNT_4
             | vk::SampleCountFlags::COUNT_8
+    );
+    assert!(lavapipe.profile().folds_two_samples());
+    let storage = |count| lavapipe.profile().storage_samples(count);
+    assert_eq!([1, 2, 4, 8].map(storage), [1, 4, 4, 8]);
+    assert_eq!(
+        [1, 2, 4, 8].map(|count| lavapipe.metal_properties().storage_samples(count)),
+        [1, 4, 4, 8]
     );
     let m3 = device("moltenvk-m3");
     assert_eq!(
@@ -703,6 +718,9 @@ fn no_profile_answers_more_than_an_apple_gpu() {
             | vk::SampleCountFlags::COUNT_2
             | vk::SampleCountFlags::COUNT_4
     );
+    // A device that lists 2 stores it as 2.
+    assert!(!m3.profile().folds_two_samples());
+    assert_eq!([1, 2, 4, 8].map(|n| m3.profile().storage_samples(n)), [1, 2, 4, 8]);
 }
 
 #[test]
@@ -721,17 +739,19 @@ fn metal_properties_report_d3_d4_values() {
             l.max_compute_shared_memory_size.min(32 * 1024),
             "{stem}"
         );
-        assert_eq!(
-            m.raster_sample_counts,
-            l.framebuffer_color_sample_counts
-                & l.framebuffer_depth_sample_counts
-                & l.framebuffer_stencil_sample_counts
-                & (vk::SampleCountFlags::COUNT_1
-                    | vk::SampleCountFlags::COUNT_2
-                    | vk::SampleCountFlags::COUNT_4
-                    | vk::SampleCountFlags::COUNT_8),
-            "{stem}"
-        );
+        let rendered = l.framebuffer_color_sample_counts
+            & l.framebuffer_depth_sample_counts
+            & l.framebuffer_stencil_sample_counts
+            & (vk::SampleCountFlags::COUNT_1
+                | vk::SampleCountFlags::COUNT_2
+                | vk::SampleCountFlags::COUNT_4
+                | vk::SampleCountFlags::COUNT_8);
+        // 2 is answered where the device stores it as 4.
+        let folded = match dev.profile().folds_two_samples() {
+            true => vk::SampleCountFlags::COUNT_2,
+            false => vk::SampleCountFlags::empty(),
+        };
+        assert_eq!(m.raster_sample_counts, rendered | folded, "{stem}");
         assert_eq!(
             m.max_texture_dimension_2d,
             l.max_image_dimension_2d.min(16_384),

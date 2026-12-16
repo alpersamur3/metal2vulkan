@@ -830,6 +830,12 @@ fn sample_writes(write: SampleWrite) -> BResult<TypedModule> {
     let s = fb.module().global_value(sample_id)?;
     let s = fb.load(s, MemAccess::default())?;
     let s = fb.convert(ConvOp::Bitcast, s, t.u32_)?;
+    // The texture's samples are Metal's `n`: a device without 2 samples stores 2 as 4 Vulkan
+    // samples, whose samples 2 and 3 repeat 0 and 1 (`DeviceProfile::storage_samples`), so the
+    // sample is `SampleId & (n - 1)`, unchanged where `n` is the device's count.
+    let one = k32(&mut fb, 1)?;
+    let last = fb.binary(BinOp::ISub, samples, one)?;
+    let s = fb.binary(BinOp::BitwiseAnd, s, last)?;
     let rx = fb.binary(BinOp::ISub, x, x0)?;
     let ry = fb.binary(BinOp::ISub, y, y0)?;
     let unit_bytes = k32(&mut fb, write.aspect().unit())?;

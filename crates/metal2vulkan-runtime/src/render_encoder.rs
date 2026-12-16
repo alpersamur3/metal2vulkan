@@ -1026,6 +1026,7 @@ impl CommandBuffer {
                 let [width, height] = pass.area;
                 let raster = Raster {
                     positions: pass.positions.is_some(),
+                    default_positions: (pass.positions.as_ref()).is_some_and(|p| p.default),
                     ..Raster::default()
                 };
                 Ok(RenderCommandEncoder {

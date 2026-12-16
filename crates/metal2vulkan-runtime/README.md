@@ -100,11 +100,17 @@ them over this crate's items:
 - `Device::has_unified_memory` is true where Vulkan's device type is integrated or CPU.
 - `Device::programmable_sample_positions_supported` answers `programmableSamplePositionsSupported`:
   true where the device lists `VK_EXT_sample_locations` with locations at every sample count above
-  1 that `Device::supports_texture_sample_count` answers, one set for every pixel, every sixteenth
+  1 that `Device::supports_texture_sample_count` answers (at 4 for a 2 the device stores as 4),
+  one set for every pixel, every sixteenth
   of a pixel from 0 to 15/16, and `variableSampleLocations`. A pass then rasterizes at the
   positions its descriptor sets (`RenderPassDescriptor::sample_positions`), each coordinate taken
   to the nearest sixteenth (a tie up, at most 15/16) and each sample past the positions given at
   the pixel's corner, as an Apple M4 takes them.
+- `Device::supports_texture_sample_count` answers yes for 2 samples on a device whose framebuffer
+  color, depth and stencil counts list 4 and not 2 (Vulkan requires 1 and 4 and leaves 2
+  optional; lavapipe lists no 2), as a Mac's Metal does. Such a device stores a 2-sample texture
+  and rasterizes a 2-sample pass as 4 Vulkan samples (see "Two samples on a device without 2" in
+  the known gaps of textures).
 - `Device::default_sample_positions` answers `getDefaultSamplePositions:count:`: the positions a
   pass of that many samples that sets none rasterizes at, Vulkan's standard sample locations,
   which are Metal's at 1, 2, 4 and 8 samples (plain Metal's answers on an Apple M3 Max, and at 8
@@ -2482,6 +2488,35 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
 
 ### Known gaps of textures
 
+- **Two samples on a device without 2.** Vulkan requires 1 and 4 samples for a color, depth and
+  stencil attachment and for a sampled image, and leaves 2 optional; a device that lists 4 and not
+  2 (lavapipe) answers `supportsTextureSampleCount:` yes for 2 as a Mac does and runs a 2-sample
+  texture and pass as 4 Vulkan samples, by one rule. Metal's sample `i` is Vulkan's sample `i`
+  (`i` is 0 or 1) and Vulkan's samples 2 and 3 repeat 0 and 1. A texture reads and writes its two
+  samples at their own indices; a fragment function's `[[sample_id]]` is folded to `id & 1`, its
+  `[[sample_mask]]` input to `(m | m >> 2) & 3`, its `[[sample_mask]]` output expanded to
+  `m | m << 2`, a private sample mask expanded the same way, a function that Metal runs once per
+  covered sample (the translator's coverage loop) runs once per covered Metal sample, and the
+  copies between a buffer and the samples of a depth or stencil texture move Metal's two. Where
+  the device lists `VK_EXT_sample_locations` a pass of 2 samples sets Vulkan's four locations to
+  Metal's two in pairs, (0.75, 0.75) and (0.25, 0.25) by default and the pass's own positions
+  (`RenderPassDescriptor::sample_positions`) otherwise, so each pair covers alike and a resolve of
+  the four equals the two's average exactly. **Not exact:** (a) where the device lists no
+  `VK_EXT_sample_locations` (lavapipe lists none), or the pass has a depth attachment (no depth
+  image of the runtime is made with the sample-locations-compatible flag), the four lie at
+  Vulkan's standard locations, so a pixel's coverage and a resolve are the four-sample ones
+  (Metal's sample 0 at Vulkan's (0.375, 0.125), 1 at (0.875, 0.375)), and a pass that sets
+  positions of its own on such a device is refused as on any device without them; (b) a texture's
+  `get_num_samples()` answers 4, which no shader can tell from a 4-sample texture's; (c) a
+  fragment function that writes memory and reads `[[sample_id]]` runs once per Vulkan sample, 4
+  runs a pixel for Metal's 2, as `PrecisionNote::DeviceFragmentRuns` records for a function that
+  writes memory; (d) the texture's memory and bandwidth are the four's; (e) alpha to coverage
+  and `sampleCoverage` of a pass take the device's own steps over the four, five levels where
+  Metal's two give three; (f) a draw that interpolates at a sample in such a pass draws at the
+  device's locations, where in a pass at positions of its own it is refused. Tests
+  (`tests::folded_samples`) fill, read, mask, cover, resolve and loop at 2 samples on lavapipe,
+  which lists 4 and no sample locations; the pairs of locations were not run on a device that
+  lists the extension.
 - A texture of `Memoryless` storage holds device memory, a Private texture's image, where
   Metal's on an Apple GPU holds none: Metal keeps its contents in tile memory for its render
   pass. No device the tests run on offers a lazily allocated memory type (lavapipe, the RX 550,

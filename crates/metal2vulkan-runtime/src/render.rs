@@ -691,6 +691,11 @@ pub(crate) struct Raster {
     /// its dynamic state (`VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT`), which the encoder records
     /// before the pass's first draw.
     pub(crate) positions: bool,
+    /// The positions are the default ones a pass of Metal's 2 samples sets on a device that runs
+    /// them as 4 ([`PassPositions::default`](crate::positions::PassPositions)): a draw that
+    /// interpolates at a sample takes the pipeline of the device's own locations instead of being
+    /// refused ([`RenderContent::pipeline`]).
+    pub(crate) default_positions: bool,
 }
 
 /// A render content's `VkPipeline`s of one set of stage modules: its plain modules' or its words
@@ -2567,10 +2572,17 @@ impl RenderCompiled {
         inputs: bool,
     ) -> Result<vk::Pipeline, Error> {
         use vk::PrimitiveTopology as T;
+        let mut raster = raster;
         if raster.positions && self.interpolates_at_sample {
-            return Err(Error::Unsupported(Gap::Draw {
-                kind: crate::DrawKind::SamplePositions,
-            }));
+            // Positions of the pass's own refuse it; the default ones of a pass whose 2 samples
+            // run as 4 do not: it draws at the device's locations (an interpolation at a sample
+            // then reads where the device puts the 4).
+            if !raster.default_positions {
+                return Err(Error::Unsupported(Gap::Draw {
+                    kind: crate::DrawKind::SamplePositions,
+                }));
+            }
+            raster.positions = false;
         }
         let class = self.class(topology);
         let polygons = matches!(class, T::TRIANGLE_LIST | T::PATCH_LIST);
@@ -2578,6 +2590,7 @@ impl RenderCompiled {
             clamp: raster.clamp,
             lines: raster.lines && polygons,
             positions: raster.positions,
+            default_positions: raster.default_positions && raster.positions,
         };
         let inputs = inputs || self.bare.is_none();
         let (cells, word_cells) = self.cells_of(inputs);

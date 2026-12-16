@@ -511,8 +511,11 @@ pub(crate) struct Attachment {
     /// the texture's bits ([`Plan`]'s `attachment_word`): a pass clears it to the word of
     /// Metal's clear (`crate::pass`). `None` for a view of the image's own format.
     pub(crate) word: Option<WordAttachment>,
-    /// The image's samples, one bit (`VkSampleCountFlags`).
+    /// The image's samples, one bit (`VkSampleCountFlags`): Metal's count, except 4 for 2 on a
+    /// device without 2 ([`MetalDeviceProperties::storage_samples`]).
     pub(crate) samples: vk::SampleCountFlags,
+    /// The texture's samples as Metal counts them (`sampleCount`).
+    pub(crate) metal_samples: u32,
     /// The image renders as a linear colour attachment alone (`Image::stand_ins`): a pass that
     /// mixes it with another attachment renders it through its stand-in
     /// ([`TextureObject::stand_in`]).
@@ -4320,7 +4323,13 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
         (false, false, true) => vk::ImageLayout::ATTACHMENT_OPTIMAL,
         (false, false, false) => vk::ImageLayout::GENERAL,
     };
-    let samples = vk::SampleCountFlags::from_raw(d.sample_count);
+    // Metal's 2 samples are Vulkan's 4 on a device without 2 (`storage_samples`): Metal sample `i`
+    // is Vulkan sample `i`, and Vulkan's samples 2 and 3 repeat 0 and 1.
+    let samples = vk::SampleCountFlags::from_raw(
+        core.translator
+            .metal_properties()
+            .storage_samples(d.sample_count),
+    );
     // A sampled view selects one aspect: depth where the format has it, else stencil.
     let view_aspect = if metal_aspects.contains(vk::ImageAspectFlags::DEPTH) {
         vk::ImageAspectFlags::DEPTH
@@ -7421,6 +7430,7 @@ pub(crate) trait TextureObject {
             format: plan.format,
             word: None,
             samples: vk::SampleCountFlags::TYPE_1,
+            metal_samples: 1,
             linear: false,
             view_usage: plan.image_usage(),
         };
@@ -7660,7 +7670,10 @@ pub(crate) trait TextureObject {
             extent: [(d.width >> level).max(1), (d.height >> level).max(1)],
             format,
             word,
-            samples: vk::SampleCountFlags::from_raw(d.sample_count),
+            samples: vk::SampleCountFlags::from_raw(
+                (image.core.translator.metal_properties()).storage_samples(d.sample_count),
+            ),
+            metal_samples: d.sample_count,
             linear: image.stand_ins.is_some(),
             view_usage: usage.unwrap_or(image.made_usage),
         })

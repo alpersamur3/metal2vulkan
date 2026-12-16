@@ -461,6 +461,12 @@ pub struct StageIoPlan {
     /// (`LoweringInputs::sample_mask`), which each return ANDs into the function's own
     /// `[[sample_mask]]` output or stores as it.
     pub private_mask: Option<PrivateMask>,
+    /// The profile renders Metal's 2 samples as 4 Vulkan samples
+    /// ([`DeviceProfile::folds_two_samples`](crate::device::DeviceProfile::folds_two_samples)):
+    /// a fragment function's `[[sample_id]]`, `[[sample_mask]]` input and `[[sample_mask]]` output
+    /// are Metal's, folded from and expanded to Vulkan's where the pipeline's `SampleCount`
+    /// constant is 2 ([`fold_sample`], [`fold_coverage`], [`expand_coverage`]).
+    pub fold_samples: bool,
     /// The render pipeline's private alpha test the fragment function runs at each return
     /// (`LoweringInputs::alpha_test`).
     pub alpha_test: Option<AlphaTest>,
@@ -1381,6 +1387,7 @@ pub fn param_value(
         Some(Source::PixelCenter(link)) => return pixel_center(cx, fb, &link),
         Some(Source::LoopSample(form)) => {
             let s = loop_sample(cx, fb)?;
+            let s = fold_sample(cx, fb, s)?;
             return ops::mask(fb, form, s);
         }
         Some(Source::AtLoopSample(link)) => return at_loop_sample(cx, fb, &link),
@@ -1456,13 +1463,141 @@ pub fn param_value(
         None => return Err(cx.fail(format!("parameter {} has no stage-IO value", b.param))),
     };
     let x = match link.place {
-        Place::Element0 if is_coverage_input(cx, link.object) => coverage_in(cx, fb, link.object)?,
+        Place::Element0 if is_coverage_input(cx, link.object) => {
+            let raw = coverage_in(cx, fb, link.object)?;
+            fold_coverage(cx, fb, raw)?
+        }
         _ => {
             let p = pointer(cx, fb, &link)?;
-            fb.load(p, MemAccess::default())?
+            let x = fb.load(p, MemAccess::default())?;
+            match is_sample_id(cx, link.object) {
+                true => fold_sample(cx, fb, x)?,
+                false => x,
+            }
         }
     };
     to_lowered(cx, fb, &link, x)
+}
+
+/// Whether planned object `i` is the `SampleId` input.
+fn is_sample_id(cx: &EmitCx<'_>, i: usize) -> bool {
+    matches!(
+        cx.plan.families.stage_io.objects.get(i),
+        Some(IoObject::Builtin {
+            builtin: crate::spv::BuiltIn::SampleId,
+            dir: IoDir::Input,
+            ..
+        })
+    )
+}
+
+/// Whether planned object `i` is the `SampleMask` output.
+fn is_coverage_output(cx: &EmitCx<'_>, i: usize) -> bool {
+    matches!(
+        cx.plan.families.stage_io.objects.get(i),
+        Some(IoObject::Builtin {
+            builtin: crate::spv::BuiltIn::SampleMask,
+            dir: IoDir::Output,
+            ..
+        })
+    )
+}
+
+/// The `bool` that the pipeline's `SpecKey::SampleCount` constant is 2, and the pipeline's count
+/// minus one, for a profile that folds Metal's 2 samples into Vulkan's 4
+/// ([`StageIoPlan::fold_samples`]).
+fn two_samples(fb: &mut FunctionBuilder<'_>) -> BResult<(SValue, SValue)> {
+    let u32_ = fb.module().ty(SType::Int {
+        width: 32,
+        signed: false,
+    })?;
+    let count = fb.module().spec(SpecKey::SampleCount, u32_, ConstBits(1))?;
+    let count = fb.module().const_value(count)?;
+    let two = u32_constant(fb, 2)?;
+    let is_two = fb.binary(BinOp::IEqual, count, two)?;
+    let one = u32_constant(fb, 1)?;
+    let last = fb.binary(BinOp::ISub, count, one)?;
+    Ok((is_two, last))
+}
+
+/// Metal's sample index of the Vulkan sample `v`: `v & (n - 1)` for the pipeline's `n` Metal
+/// samples. A pipeline of 2 samples runs as 4 on a profile that folds them, Vulkan samples 2 and
+/// 3 repeating 0 and 1; at any other count `v` is below `n` and unchanged. Unchanged where the
+/// profile does not fold.
+fn fold_sample(
+    cx: &EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    v: SValue,
+) -> BResult<SValue> {
+    if !cx.plan.families.stage_io.fold_samples {
+        return Ok(v);
+    }
+    let (_, last) = two_samples(fb)?;
+    fb.binary(BinOp::BitwiseAnd, v, last)
+}
+
+/// Metal's coverage mask for Vulkan's `m`: a pipeline of 2 samples folds Vulkan's 4 bits to
+/// `(m | m >> 2) & 3`, a Metal sample covered where either of the two Vulkan samples that
+/// store it (`i` and `i + 2`) is; any other count is unchanged.
+fn fold_coverage(
+    cx: &EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    m: SValue,
+) -> BResult<SValue> {
+    fold_coverage_if(fb, cx.plan.families.stage_io.fold_samples, m)
+}
+
+/// [`fold_coverage`] where `on` ([`StageIoPlan::fold_samples`]).
+pub(super) fn fold_coverage_if(
+    fb: &mut FunctionBuilder<'_>,
+    on: bool,
+    m: SValue,
+) -> BResult<SValue> {
+    if !on {
+        return Ok(m);
+    }
+    let (is_two, _) = two_samples(fb)?;
+    let zero = u32_constant(fb, 0)?;
+    let two = u32_constant(fb, 2)?;
+    let shift = fb.select(is_two, two, zero)?;
+    let high = fb.binary(BinOp::ShiftRightLogical, m, shift)?;
+    let either = fb.binary(BinOp::BitwiseOr, m, high)?;
+    let three = u32_constant(fb, 3)?;
+    let all = u32_constant(fb, u32::MAX)?;
+    let keep = fb.select(is_two, three, all)?;
+    fb.binary(BinOp::BitwiseAnd, either, keep)
+}
+
+/// Vulkan's coverage mask for Metal's `m`: a pipeline of 2 samples expands it to
+/// `(m & 3) | (m & 3) << 2`, the two Vulkan samples that store each Metal sample alike; any other
+/// count is unchanged.
+fn expand_coverage(
+    cx: &EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    m: SValue,
+) -> BResult<SValue> {
+    expand_coverage_if(fb, cx.plan.families.stage_io.fold_samples, m)
+}
+
+/// [`expand_coverage`] where `on` ([`StageIoPlan::fold_samples`]).
+pub(super) fn expand_coverage_if(
+    fb: &mut FunctionBuilder<'_>,
+    on: bool,
+    m: SValue,
+) -> BResult<SValue> {
+    if !on {
+        return Ok(m);
+    }
+    let (is_two, _) = two_samples(fb)?;
+    let three = u32_constant(fb, 3)?;
+    let all = u32_constant(fb, u32::MAX)?;
+    let keep = fb.select(is_two, three, all)?;
+    let low = fb.binary(BinOp::BitwiseAnd, m, keep)?;
+    let zero = u32_constant(fb, 0)?;
+    let two = u32_constant(fb, 2)?;
+    let shift = fb.select(is_two, two, zero)?;
+    let high = fb.binary(BinOp::ShiftLeftLogical, low, shift)?;
+    fb.binary(BinOp::BitwiseOr, low, high)
 }
 
 /// Whether planned object `i` is the `SampleMask` input.
@@ -1674,6 +1809,7 @@ fn at_loop_sample(
 ) -> BResult<SValue> {
     use crate::spirv::ir::GlslOp;
     let s = loop_sample(cx, fb)?;
+    let s = fold_sample(cx, fb, s)?;
     let x = match cx
         .decl
         .families
@@ -2035,6 +2171,10 @@ pub fn emit_return(
                 let part = match depth_fold.filter(|f| f.position == o.link.object) {
                     Some(f) => fold_depth_range(cx, fb, part, f)?,
                     None => part,
+                };
+                let part = match is_coverage_output(cx, o.link.object) {
+                    true => expand_coverage(cx, fb, part)?,
+                    false => part,
                 };
                 let part = match private_mask.filter(|m| m.object == o.link.object) {
                     Some(m) => {

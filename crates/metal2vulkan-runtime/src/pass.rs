@@ -895,8 +895,11 @@ pub(crate) struct Pass {
     /// The Vulkan render area, where the load, store and resolve operations act: `area` rounded up
     /// to [`REACH`] pixels a side, cut to the smallest attachment's level.
     pub(crate) reach: [u32; 2],
-    /// Every attachment's samples, one bit: the pass refuses attachments of two counts.
+    /// Every attachment's samples, one bit: the pass refuses attachments of two counts. Metal's
+    /// count, except 4 for 2 on a device without 2 ([`MetalDeviceProperties::storage_samples`]).
     pub(crate) samples: vk::SampleCountFlags,
+    /// The samples as Metal counts them: `samples`, but 2 where the device runs them as 4.
+    pub(crate) metal_samples: u32,
     /// The layers every attachment and resolve renders from its own slice:
     /// `renderTargetArrayLength`, at least 1. The rendering's `layerCount`, and the length each
     /// draw pushes to a vertex function that writes `[[render_target_array_index]]`
@@ -1351,6 +1354,7 @@ impl Pass {
             area: [u32::MAX; 2],
             reach: [u32::MAX; 2],
             samples: vk::SampleCountFlags::empty(),
+            metal_samples: 0,
             layers,
             resolving: any_resolve,
             positions: None,
@@ -1383,14 +1387,18 @@ impl Pass {
         // Vulkan renders one sample count into every attachment of a pass
         // (VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857).
         let mut samples = vk::SampleCountFlags::empty();
+        let mut metal = 0;
         for target in pass.targets() {
             let own = target.attachment.samples;
-            if !samples.is_empty() && samples != own {
+            if !samples.is_empty() && (samples != own || metal != target.attachment.metal_samples)
+            {
                 return Err(gap(RenderPassKind::SampleCounts));
             }
             samples = own;
+            metal = target.attachment.metal_samples;
         }
         pass.samples = samples;
+        pass.metal_samples = metal;
         let mut level = pass.targets().fold([u32::MAX; 2], |level, t| {
             let extent = t.attachment.extent;
             [level[0].min(extent[0]), level[1].min(extent[1])]
@@ -1412,7 +1420,10 @@ impl Pass {
             if (size.iter().zip(core.limits.max_framebuffer)).any(|(&side, max)| side > max) {
                 return Err(gap(RenderPassKind::NoAttachment));
             }
-            pass.samples = vk::SampleCountFlags::from_raw(count);
+            pass.samples = vk::SampleCountFlags::from_raw(
+                (core.translator.metal_properties()).storage_samples(count),
+            );
+            pass.metal_samples = count;
             level = size;
         }
         for (axis, set) in [d.render_target_width, d.render_target_height]
@@ -1429,7 +1440,7 @@ impl Pass {
         pass.positions = crate::positions::check(
             core.sample_locations.as_ref(),
             &d.sample_positions,
-            pass.samples,
+            (pass.metal_samples, pass.samples),
             pass.depth.is_some(),
         )?;
         // Without the loop, a colour attachment below the bound whose view takes the input

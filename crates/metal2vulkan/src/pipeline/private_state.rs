@@ -308,6 +308,24 @@ pub(crate) fn depth_compares_clamped(
 /// under enabled rasterization; `None` where they keep every sample at every place, or `d` has no
 /// fragment stage, which ignores both.
 pub(crate) fn applied_masks(d: &RenderPipelineDescriptor) -> Option<[u32; 4]> {
+    metal_masks(d)
+}
+
+/// [`applied_masks`] as the device's samples take them: on a profile that stores Metal's 2 samples
+/// as Vulkan's 4 ([`DeviceProfile::storage_samples`]), Metal sample `i`'s bit also sets bit
+/// `i + 2`, the two Vulkan samples that store it alike.
+pub(crate) fn device_masks(
+    d: &RenderPipelineDescriptor,
+    p: &crate::device::DeviceProfile,
+) -> Option<[u32; 4]> {
+    let masks = metal_masks(d)?;
+    match d.raster_sample_count == 2 && p.folds_two_samples() {
+        true => Some(masks.map(|m| (m & 3) | (m & 3) << 2)),
+        false => Some(masks),
+    }
+}
+
+fn metal_masks(d: &RenderPipelineDescriptor) -> Option<[u32; 4]> {
     if d.fragment.is_none() || !d.rasterization_enabled {
         return None;
     }
@@ -342,8 +360,9 @@ fn observes_sample_mask(a: &FunctionArtifact) -> bool {
 pub(crate) fn shader_sample_mask(
     d: &RenderPipelineDescriptor,
     a: &FunctionArtifact,
+    p: &crate::device::DeviceProfile,
 ) -> Option<[u32; 4]> {
-    applied_masks(d).filter(|m| !uniform(m) || observes_sample_mask(a))
+    device_masks(d, p).filter(|m| !uniform(m) || observes_sample_mask(a))
 }
 
 /// [`GraphicsState::sample_mask`] for the pipeline `d` and its fragment function `fragment`, or
@@ -355,8 +374,9 @@ pub(crate) fn shader_sample_mask(
 pub(crate) fn sample_mask(
     d: &RenderPipelineDescriptor,
     fragment: Option<&FunctionArtifact>,
+    p: &crate::device::DeviceProfile,
 ) -> Result<Option<u32>, Error> {
-    let applied = applied_masks(d);
+    let applied = device_masks(d, p);
     let own = fragment.and_then(|f| f.interface.io.sample_mask);
     if own.is_some() && own != applied {
         return Err(Error::NeedsInput(RuntimeInput::SampleMask));

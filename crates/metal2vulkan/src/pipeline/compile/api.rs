@@ -405,6 +405,7 @@ impl Device {
                     let mut pass: FragmentPass<'_> = d.into();
                     pass.push_base = push_end;
                     if crate::pipeline::private_state::applied_masks(d).is_some() {
+                        let profile = self.profile();
                         let inputs = InputsFrom::Fragment(
                             pass,
                             v,
@@ -417,6 +418,7 @@ impl Device {
                         pass.sample_mask = crate::pipeline::private_state::shader_sample_mask(
                             d,
                             compiled.artifact(),
+                            profile,
                         );
                     }
                     let inp = stage_inputs(
@@ -880,7 +882,11 @@ impl Device {
                 let compiled = self.fragment_stage(f, inputs, entries.as_ref(), m)?;
                 // Compiled again applying the private masks itself where they differ between
                 // a quad's pixels, or where it could tell Vulkan's mask from Metal's.
-                match crate::pipeline::private_state::shader_sample_mask(d, compiled.artifact()) {
+                match crate::pipeline::private_state::shader_sample_mask(
+                    d,
+                    compiled.artifact(),
+                    self.profile(),
+                ) {
                     Some(mask) => {
                         let mut masked = pass();
                         masked.sample_mask = Some(mask);
@@ -962,6 +968,7 @@ impl Device {
         graphics.sample_mask = crate::pipeline::private_state::sample_mask(
             d,
             fragment.as_ref().map(|f| f.artifact()),
+            p,
         )?;
         crate::pipeline::private_state::alpha_tested(d, fragment.as_ref().map(|f| f.artifact()))?;
         crate::pipeline::private_state::depth_compares_clamped(

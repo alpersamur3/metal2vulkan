@@ -681,7 +681,8 @@ pub fn graphics_state(
             .iter()
             .any(|d| matches!(d.slot.kind, crate::pipeline::sym::ResourceKind::InputAttachment(_)))
     });
-    let rasterization_samples = samples(r.raster_sample_count)?;
+    // Metal's 2 samples are Vulkan's 4 on a device without 2 (`DeviceProfile::storage_samples`).
+    let rasterization_samples = samples(p.storage_samples(r.raster_sample_count))?;
     // A fetched attachment or input attachment is read at the invocation's own
     // sample by a stage compiled for a multisampled pipeline, and at the pixel by one compiled
     // for one sample (see the module docs): a stage compiled for the other kind declares an image

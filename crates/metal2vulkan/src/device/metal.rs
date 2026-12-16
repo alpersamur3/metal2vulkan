@@ -44,6 +44,10 @@ pub struct MetalDeviceProperties {
     /// Sample counts usable for color, depth and stencil attachments alike, of the 1, 2, 4 and 8
     /// a Mac's Metal renders (8 on a Mac's AMD GPU and on Apple10, not on Apple9).
     pub raster_sample_counts: vk::SampleCountFlags,
+    /// Metal's 2 samples are stored and rasterized as Vulkan's 4: the device lists no 2-sample
+    /// framebuffer count for a color, a depth and a stencil attachment and lists 4
+    /// ([`DeviceProfile::folds_two_samples`]); `raster_sample_counts` answers 2 all the same.
+    pub folds_two_samples: bool,
     /// Per-stage simd feasibility. A kernel's simdgroups that no subgroup tier runs are emulated,
     /// for operations in workgroup-uniform control flow.
     pub simd: SimdSupport,
@@ -73,6 +77,17 @@ pub(crate) mod apple_gpu {
     pub(crate) const MAX_THREADGROUP_MEMORY_LENGTH: u32 = 32 * 1024;
     /// "Maximum 2D texture width and height": 16384 from Apple3 (32768 from Apple10).
     pub(crate) const MAX_TEXTURE_DIMENSION_2D: u32 = 16_384;
+}
+
+impl MetalDeviceProperties {
+    /// The Vulkan sample count that stores and rasterizes Metal's `count` samples: `count`,
+    /// except 4 for 2 on a device without 2 ([`folds_two_samples`](Self::folds_two_samples)).
+    pub fn storage_samples(&self, count: u32) -> u32 {
+        match count == 2 && self.folds_two_samples {
+            true => 4,
+            false => count,
+        }
+    }
 }
 
 /// The sample counts `supportsTextureSampleCount:` may answer yes for, where the device renders
@@ -215,10 +230,19 @@ impl MetalDeviceProperties {
             argument_buffers_tier,
             read_write_texture_tier,
             max_buffer_length,
-            raster_sample_counts: l.framebuffer_color_sample_counts
-                & l.framebuffer_depth_sample_counts
-                & l.framebuffer_stencil_sample_counts
-                & TEXTURE_SAMPLE_COUNTS,
+            folds_two_samples: profile.folds_two_samples(),
+            raster_sample_counts: {
+                let counts = l.framebuffer_color_sample_counts
+                    & l.framebuffer_depth_sample_counts
+                    & l.framebuffer_stencil_sample_counts
+                    & TEXTURE_SAMPLE_COUNTS;
+                // A device with 4 and not 2 answers yes for 2 as a Mac does: Metal's 2 samples
+                // are stored and rasterized as Vulkan's 4 (`DeviceProfile::storage_samples`).
+                match profile.folds_two_samples() {
+                    true => counts | vk::SampleCountFlags::COUNT_2,
+                    false => counts,
+                }
+            },
             simd: SimdSupport {
                 vertex: stage(Stage::Vertex),
                 fragment: stage(Stage::Fragment),

@@ -310,6 +310,33 @@ impl DeviceProfile {
         crate::memory::contain::device_drops_texel_writes(self, texel_buffer)
     }
 
+    /// Whether this profile renders a Metal 2-sample pipeline and texture as 4 Vulkan samples:
+    /// the device has no 2-sample framebuffer count for a color, a depth and a stencil attachment
+    /// alike but has 4 (Vulkan requires 1 and 4 and leaves 2 optional; lavapipe lists 1 and 4
+    /// alone). Metal on a Mac answers yes for 2. See [`DeviceProfile::storage_samples`].
+    pub fn folds_two_samples(&self) -> bool {
+        let l = &self.fields.limits;
+        let all = l.framebuffer_color_sample_counts
+            & l.framebuffer_depth_sample_counts
+            & l.framebuffer_stencil_sample_counts;
+        !all.contains(vk::SampleCountFlags::COUNT_2) && all.contains(vk::SampleCountFlags::COUNT_4)
+    }
+
+    /// The Vulkan sample count that stores and rasterizes Metal's `count` samples on this
+    /// profile: `count`, except 4 for 2 where the profile
+    /// [folds](DeviceProfile::folds_two_samples) 2. Metal sample `i` of a folded pass or texture
+    /// is Vulkan sample `i`, `i` below 2; Vulkan samples 2 and 3 repeat 0 and 1. A shader then
+    /// reads Metal's samples at their own indices, folds a coverage mask as `(m | m >> 2) & 3`,
+    /// expands one as `m | m << 2`, and folds a `[[sample_id]]` as `id & 1`; a resolve of the four
+    /// equals the two's average where the four lie at the two positions in pairs
+    /// (`VK_EXT_sample_locations`).
+    pub fn storage_samples(&self, count: u32) -> u32 {
+        match count == 2 && self.folds_two_samples() {
+            true => 4,
+            false => count,
+        }
+    }
+
     /// What this profile lacks of `GLSL.std.450`'s interpolation functions (the
     /// `InterpolationFunction` capability: `InterpolateAtCentroid`, `InterpolateAtSample`,
     /// `InterpolateAtOffset`): `sampleRateShading`, and on a portability-subset device

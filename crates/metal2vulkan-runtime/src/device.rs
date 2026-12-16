@@ -933,7 +933,11 @@ impl Device {
                     unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
                 }
                 // The translator's flags are its own `vk`'s: the same bits.
-                let raster = translator.metal_properties().raster_sample_counts.as_raw();
+                // The counts the device stores Metal's as: its 2 is Vulkan's 4 where it lacks 2.
+                let metal = translator.metal_properties();
+                let raster = (1..=64u32)
+                    .filter(|count| metal.raster_sample_counts.as_raw() & count != 0)
+                    .fold(0, |bits, count| bits | metal.storage_samples(count));
                 let raster = vk::SampleCountFlags::from_raw(raster);
                 crate::positions::Locations::offered(&locations, raster).then(|| {
                     crate::positions::Locations {

@@ -149,6 +149,10 @@ pub(crate) struct PassPositions {
     loader: ash::ext::sample_locations::Device,
     samples: vk::SampleCountFlags,
     locations: Vec<vk::SampleLocationEXT>,
+    /// The locations are the pass's default ones, which a pass of Metal's 2 samples on a device
+    /// without 2 sets so that its 4 samples lie at the 2 in pairs ([`locations`]), not locations
+    /// the descriptor sets.
+    pub(crate) default: bool,
 }
 
 impl PassPositions {
@@ -180,17 +184,18 @@ impl PassPositions {
 pub(crate) fn check(
     device: Option<&Locations>,
     positions: &[SamplePosition],
-    samples: vk::SampleCountFlags,
+    (metal, samples): (u32, vk::SampleCountFlags),
     depth: bool,
 ) -> Result<Option<PassPositions>, Error> {
     let counts = device.map(|device| device.counts);
-    let placed = locations(counts, positions, samples, depth)?;
+    let placed = locations_of(counts, positions, (metal, samples), depth)?;
     // A set placed is a device's: one that answers no refuses it above.
     Ok(
-        (placed.zip(device)).map(|(locations, device)| PassPositions {
+        (placed.zip(device)).map(|((locations, default), device)| PassPositions {
             loader: device.loader.clone(),
             samples,
             locations,
+            default,
         }),
     )
 }
@@ -213,10 +218,30 @@ pub(crate) fn locations(
     samples: vk::SampleCountFlags,
     depth: bool,
 ) -> Result<Option<Vec<vk::SampleLocationEXT>>, Error> {
-    if positions.is_empty() {
+    Ok(locations_of(counts, positions, (samples.as_raw(), samples), depth)?.map(|(at, _)| at))
+}
+
+/// [`locations`] of a pass of `metal` samples as Metal counts them, which the device runs as
+/// `samples` (`MetalDeviceProperties::storage_samples`): 4 where `metal` is 2 on a device without
+/// 2. Metal's positions are Metal's `metal`, and Vulkan's `samples` locations repeat them, sample
+/// `i` at position `i % metal`: Vulkan samples 2 and 3 repeat 0 and 1, so a resolve of the 4
+/// averages the 2 exactly, and the pass's sample `i` is covered where Metal's is. Where the pass
+/// sets none, or the default ones, such a pass sets the default ones (the answer's second member
+/// `true`) on a device whose `sampleLocationSampleCounts` lack 4 or in a pass with a depth
+/// attachment (no depth image takes locations: the runtime makes none with
+/// `VK_IMAGE_CREATE_SAMPLE_LOCATIONS_COMPATIBLE_DEPTH_BIT_EXT`) it sets none, and the 4 samples
+/// lie at Vulkan's standard locations.
+pub(crate) fn locations_of(
+    counts: Option<vk::SampleCountFlags>,
+    positions: &[SamplePosition],
+    (metal, samples): (u32, vk::SampleCountFlags),
+    depth: bool,
+) -> Result<Option<(Vec<vk::SampleLocationEXT>, bool)>, Error> {
+    let folded = metal != samples.as_raw();
+    if positions.is_empty() && !folded {
         return Ok(None);
     }
-    let count = samples.as_raw();
+    let count = metal;
     let refused = |kind| {
         Err(Error::Refused(Refusal::SamplePositions {
             kind,
@@ -227,6 +252,7 @@ pub(crate) fn locations(
     if positions.len() > count as usize {
         return refused(SamplePositionsKind::Count);
     }
+    let vulkan = samples.as_raw() as usize;
     let inside = |c: f32| (0.0..1.0).contains(&c);
     if !positions.iter().all(|p| inside(p.x) && inside(p.y)) {
         return refused(SamplePositionsKind::Coordinate);
@@ -239,11 +265,28 @@ pub(crate) fn locations(
         })
         .collect();
     locations.resize(count as usize, corner);
-    let own = standard(count).is_some_and(|table| {
-        (table.iter().zip(&locations)).all(|(&[x, y], at)| (at.x, at.y) == (x, y))
-    });
+    let own = positions.is_empty()
+        || standard(count).is_some_and(|table| {
+            (table.iter().zip(&locations)).all(|(&[x, y], at)| (at.x, at.y) == (x, y))
+        });
+    if positions.is_empty() {
+        // The standard locations, Metal's default positions.
+        let table = standard(count).unwrap_or(&[]);
+        locations = (table.iter())
+            .map(|&[x, y]| vk::SampleLocationEXT { x, y })
+            .collect();
+    }
+    // Vulkan's samples past Metal's repeat them.
+    let repeated = |locations: &[vk::SampleLocationEXT]| {
+        (0..vulkan)
+            .map(|i| locations[i % locations.len()])
+            .collect::<Vec<_>>()
+    };
     if own {
-        return Ok(None);
+        // The default positions are the device's own unless Vulkan's samples are more than
+        // Metal's: then a device that takes locations at them sets them, the default ones.
+        let takes = counts.is_some_and(|counts| counts.contains(samples)) && !depth;
+        return Ok((folded && takes).then(|| (repeated(&locations), true)));
     }
     if count == 1 {
         return refused(SamplePositionsKind::OneSample);
@@ -256,5 +299,5 @@ pub(crate) fn locations(
             kind: RenderPassKind::SamplePositions,
         }));
     }
-    Ok(Some(locations))
+    Ok(Some((repeated(&locations), false)))
 }

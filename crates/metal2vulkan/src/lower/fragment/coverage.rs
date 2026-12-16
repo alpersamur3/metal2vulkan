@@ -324,7 +324,12 @@ pub(super) fn wrap(
         })?),
         None => None,
     };
-    emit_loop(&mut fb, u32_, covered, sample, body, kept)?;
+    // The loop runs over Metal's samples: the Vulkan coverage folded where the profile stores
+    // Metal's 2 samples as 4 (`StageIoPlan::fold_samples`), so a body runs once per Metal sample
+    // as Metal's does, not once per Vulkan sample.
+    let fold = plan.families.stage_io.fold_samples;
+    let folded = crate::lower::stage_io::fold_coverage_if(&mut fb, fold, covered)?;
+    emit_loop(&mut fb, u32_, folded, fold, sample, body, kept)?;
     Ok(fb.finish()?)
 }
 
@@ -336,6 +341,7 @@ fn emit_loop(
     fb: &mut FunctionBuilder<'_>,
     u32_: crate::spirv::ids::TypeId,
     covered: crate::spirv::ids::Value,
+    fold: bool,
     sample: GlobalId,
     body: FuncId,
     out: Option<GlobalId>,
@@ -382,6 +388,8 @@ fn emit_loop(
                 let below = fb.binary(BinOp::ISub, left, one)?;
                 if let Some((word, kept)) = out {
                     let bit = fb.binary(BinOp::ShiftLeftLogical, one, s)?;
+                    // The Vulkan samples that store Metal's sample `s`.
+                    let bit = crate::lower::stage_io::expand_coverage_if(fb, fold, bit)?;
                     let written = fb.load(word, MemAccess::default())?;
                     let written = fb.binary(BinOp::BitwiseAnd, written, bit)?;
                     let union = fb.load(kept, MemAccess::default())?;
