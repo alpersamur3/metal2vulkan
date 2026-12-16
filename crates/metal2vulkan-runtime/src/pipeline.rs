@@ -2613,6 +2613,27 @@ impl ComputePipelineState {
         false
     }
 
+    /// No Metal counterpart: whether a dispatch of the state may read a resource through
+    /// something other than the slots its encoder binds (`PipelineInterface::
+    /// reads_unbound_resources`, or a storage image reached so, `unbound_storage_textures`): an
+    /// argument buffer's buffers and textures, an address held in memory, a resource ID, ray
+    /// tracing, a call the kernel cannot see into. `false` is proven: such a dispatch reads only
+    /// what its encoder binds. A consumer that keeps its own copies of memory the guest's
+    /// addresses can reach brings them up to date only for the work that can reach them so.
+    pub fn reads_unbound(&self) -> bool {
+        let interface = &self.inner.compiled.whole.interface;
+        interface.reads_unbound || interface.unbound_storage
+    }
+
+    /// No Metal counterpart: whether a dispatch of the state may write a resource through
+    /// something other than the slots its encoder binds, as
+    /// [`reads_unbound`](Self::reads_unbound) states for reads (`PipelineInterface::
+    /// writes_unbound_resources`, `unbound_storage_textures`). `false` is proven.
+    pub fn writes_unbound(&self) -> bool {
+        let interface = &self.inner.compiled.whole.interface;
+        interface.writes_unbound || interface.unbound_storage
+    }
+
     /// No Metal counterpart as such: each texture slot the kernel uses, by index, ascending, with
     /// the access a dispatch of the state marks in its encoder's hazards for the texture bound
     /// there, read from the same interface: `ReadOnly` where the kernel samples, reads or only

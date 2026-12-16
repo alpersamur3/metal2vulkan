@@ -3413,6 +3413,23 @@ impl RenderPipelineState {
         self.inner.compiled.digest
     }
 
+    /// No Metal counterpart: whether a draw of the state may read a resource through something
+    /// other than the slots its encoder binds, as `ComputePipelineState::reads_unbound` states for
+    /// a dispatch, over every function of the state (`PipelineInterface::reads_unbound_resources`,
+    /// `unbound_storage_textures`). `false` is proven.
+    pub fn reads_unbound(&self) -> bool {
+        let draws = &self.inner.compiled.draws;
+        draws.reads_unbound || draws.unbound_storage
+    }
+
+    /// No Metal counterpart: whether a draw of the state may write a resource through something
+    /// other than the slots its encoder binds (`PipelineInterface::writes_unbound_resources`,
+    /// `unbound_storage_textures`). `false` is proven.
+    pub fn writes_unbound(&self) -> bool {
+        let draws = &self.inner.compiled.draws;
+        draws.writes_unbound || draws.unbound_storage
+    }
+
     /// `allocatedSize` (`MTLAllocation`, which Metal's render pipeline state adopts): the bytes of
     /// the translated SPIR-V of the state's stages, summed, taken as a number when the state's
     /// content is made. It is our code's size, not the driver's compiled binary, which the
