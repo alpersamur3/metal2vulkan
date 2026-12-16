@@ -114,7 +114,7 @@ mod on_device {
         ];
         each_device("bicubic_draw", |name, _, device| {
             let _grants = [
-                (IndexClass::Texture, FIRST, FORMATS.len() as u32 + 2),
+                (IndexClass::Texture, FIRST, FORMATS.len() as u32 + 3),
                 (IndexClass::Sampler, CONSTEXPR, 1),
             ]
             .map(|(class, first, count)| {
@@ -127,6 +127,7 @@ mod on_device {
             let next = FIRST + FORMATS.len() as u32;
             let srgb = texture(name, &device, PixelFormat::RGBA8UnormSRGB, next);
             let drawn = texture(name, &device, PixelFormat::RGBA8Unorm, next + 1);
+            let integer = texture(name, &device, PixelFormat::RGBA8Uint, next + 2);
             let bytes: Vec<u8> = TEXEL.repeat(16);
             let whole = Region {
                 origin: [0; 3],
@@ -193,23 +194,29 @@ mod on_device {
                     let want = bicubic_texels_word(format, TextureSwizzleChannels::DEFAULT);
                     assert_eq!(Some(word(&encoder)), want, "{name}: {format:?}");
                 }
-                // An sRGB texture is refused, the slot and the format named.
+                // An sRGB texture takes its family's word, the sum clamped into `[0, 1]`.
                 call((form.bind)(&mut encoder, Some(&srgb)));
+                call(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+                let want =
+                    bicubic_texels_word(PixelFormat::RGBA8UnormSRGB, TextureSwizzleChannels::DEFAULT);
+                assert_eq!(Some(word(&encoder)), want, "{name}: sRGB");
+                // A format of no measured family is refused, the slot and the format named.
+                call((form.bind)(&mut encoder, Some(&integer)));
                 let refused = encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0);
                 let Err(Error::Unsupported(gap)) = refused else {
-                    panic!("{name}: an sRGB texture's bicubic sample: {refused:?}");
+                    panic!("{name}: an integer texture's bicubic sample: {refused:?}");
                 };
                 assert_eq!(
                     gap,
                     Gap::BicubicTexels {
                         slot: 0,
-                        pixel_format: PixelFormat::RGBA8UnormSRGB
+                        pixel_format: PixelFormat::RGBA8Uint
                     },
                     "{name}"
                 );
                 let text = gap.to_string();
                 assert!(
-                    text.contains("texture slot 0") && text.contains("RGBA8UnormSRGB"),
+                    text.contains("texture slot 0") && text.contains("RGBA8Uint"),
                     "{name}: {text}"
                 );
                 encoder.end_encoding();
@@ -227,7 +234,7 @@ mod on_device {
                     assert_eq!(*texel, TEXEL, "{name}: pixel [{x}, {y}]");
                 }
                 println!(
-                    "bicubic_draw: {name}: each format's word pushed, sRGB refused, {} pixels \
+                    "bicubic_draw: {name}: each format's word pushed, an integer format refused, {} pixels \
                      read the texel",
                     texels.len() / 4
                 );

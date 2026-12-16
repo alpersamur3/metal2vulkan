@@ -325,4 +325,60 @@ mod tests {
             BicubicTexels::NEUTRAL
         );
     }
+
+    /// A format of 8-bit sRGB codes (the 8-bit forms, and the sRGB forms of the block formats whose
+    /// blocks decode to such codes) has its family's word, normalized unsigned with the sum clamped
+    /// into `[0, 1]` and the device's arithmetic (no exact grid): `bicubic_texels_word` answers it
+    /// as it does any measured format, and the unmeasured families still have none.
+    #[test]
+    fn srgb_coded_formats_take_the_normalized_unsigned_word() {
+        use crate::metal::format::bicubic_texels_word;
+        use crate::metal::texel_format::srgb_coded;
+        let swizzle = TextureSwizzleChannels::DEFAULT;
+        let mut seen = 0;
+        for pf in [
+            PixelFormat::R8UnormSRGB,
+            PixelFormat::RG8UnormSRGB,
+            PixelFormat::RGBA8UnormSRGB,
+            PixelFormat::BGRA8UnormSRGB,
+            PixelFormat::RGBX8UnormSRGB,
+            PixelFormat::BC1RGBASRGB,
+            PixelFormat::BC7RGBAUnormSRGB,
+            PixelFormat::ETC2RGB8SRGB,
+            PixelFormat::ASTC4x4SRGB,
+        ] {
+            assert!(srgb_coded(pf), "{pf:?}");
+            let word = bicubic_texels_word(pf, swizzle).unwrap_or_else(|| panic!("{pf:?}"));
+            assert_eq!(Some(word), texels(pf).map(|t| t.0), "{pf:?}");
+            assert_ne!(word & BicubicTexels::UNORM, 0, "{pf:?}");
+            let exact = BicubicTexels::EXACT | BicubicTexels::SNORM | BicubicTexels::LINEAR;
+            assert_eq!(word & exact, 0, "{pf:?}");
+            seen += 1;
+        }
+        assert_eq!(seen, 9);
+        // Every sRGB-coded format the word names has one: none is refused for its coding.
+        for pf in [PixelFormat::RGBA8UnormSRGB, PixelFormat::BGRA8UnormSRGB] {
+            let t = texels(pf).expect("measured");
+            assert!(t.has_channel(0) && t.has_channel(3), "{pf:?}");
+        }
+        // The word keeps the texture's swizzle in its border texels.
+        let swizzled = TextureSwizzleChannels::new(
+            crate::metal::TextureSwizzle::Blue,
+            crate::metal::TextureSwizzle::Green,
+            crate::metal::TextureSwizzle::Red,
+            crate::metal::TextureSwizzle::Alpha,
+        );
+        let plain = bicubic_texels_word(PixelFormat::RGBA8UnormSRGB, swizzle).unwrap();
+        let moved = bicubic_texels_word(PixelFormat::RGBA8UnormSRGB, swizzled).unwrap();
+        assert_eq!(plain & 0xfff, moved & 0xfff);
+        // The unmeasured families.
+        for pf in [
+            PixelFormat::RGBA8Uint,
+            PixelFormat::Stencil8,
+            PixelFormat::BGR10XR,
+            PixelFormat::BC1RGBA,
+        ] {
+            assert_eq!(bicubic_texels_word(pf, swizzle), None, "{pf:?}");
+        }
+    }
 }

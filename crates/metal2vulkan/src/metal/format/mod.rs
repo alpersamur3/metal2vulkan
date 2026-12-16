@@ -1892,13 +1892,11 @@ pub fn integer_channels_word(pf: PixelFormat) -> u32 {
 /// small-float channels), and the border texels of the format's channels under `swizzle`.
 ///
 /// `None` for a format of no measured family (compressed, YUV, stencil, integer and
-/// extended-range formats), whose bicubic sample Metal does not establish, and for a format of
-/// 8-bit sRGB codes, whose decode before the sum the identity domains do not establish: a
-/// consumer refuses a bicubic sample of such a texture.
+/// extended-range formats), whose bicubic sample Metal does not establish. A format of 8-bit sRGB
+/// codes has its family's word (normalized unsigned, the sum clamped into `[0, 1]`): each tap the
+/// device's decode of its code through the slot's sRGB view, which the filter sums
+/// (`lower::sampler::bicubic`, `PrecisionNote::SrgbTexelDecode`).
 pub fn bicubic_texels_word(pf: PixelFormat, swizzle: TextureSwizzleChannels) -> Option<u32> {
-    if crate::metal::texel_format::srgb_coded(pf) {
-        return None;
-    }
     crate::metal::bicubic::texels(pf).map(|t| t.with_border(pf, swizzle).0)
 }
 
