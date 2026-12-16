@@ -7,6 +7,8 @@ use crate::feat::{self, Ext11, Ext12, Ext13, Props11, Props12, Props13};
 use crate::plan::{self, DeviceView, Plan, RasterOrder, Route};
 use crate::layouts;
 use crate::render::{self, ImageInfo, ViewInfo};
+use crate::shader;
+use crate::spirv;
 use crate::sync;
 use ash::vk;
 use ash::vk::Handle;
@@ -87,6 +89,12 @@ impl Adapter {
     /// The decision for a physical device the adapter listed.
     pub fn plan(&self, physical: vk::PhysicalDevice) -> Option<Plan> {
         phys(physical).map(|p| p.plan())
+    }
+
+    /// What the extended dynamic state emulation has done on a device the adapter made, where the
+    /// plan emulates any of it.
+    pub fn eds_stats(&self, device: vk::Device) -> Option<crate::eds::Stats> {
+        device_of(device)?.eds.as_ref().map(|e| e.stats())
     }
 }
 
@@ -299,6 +307,8 @@ unsafe fn view_of(p: &PhysInfo) -> DeviceView {
     view.ext_extended_dynamic_state2 = eds2.extended_dynamic_state2 != 0;
     view.timeline_semaphore = timeline.timeline_semaphore != 0;
     view.texel_buffer_alignment = has("VK_EXT_texel_buffer_alignment") && texel.texel_buffer_alignment != 0;
+    view.ext_shader_terminate_invocation = ext13.terminate.shader_terminate_invocation != 0;
+    view.ext_zero_initialize_workgroup_memory = ext13.zero_init.shader_zero_initialize_workgroup_memory != 0;
     view
 }
 
@@ -332,6 +342,7 @@ macro_rules! fns {
 
 fns! {
     destroy_device: vk::PFN_vkDestroyDevice = ["vkDestroyDevice"];
+    create_shader_module: vk::PFN_vkCreateShaderModule = ["vkCreateShaderModule"];
     get_device_queue: vk::PFN_vkGetDeviceQueue = ["vkGetDeviceQueue"];
     get_device_queue2: vk::PFN_vkGetDeviceQueue2 = ["vkGetDeviceQueue2"];
     create_image: vk::PFN_vkCreateImage = ["vkCreateImage"];
@@ -406,6 +417,10 @@ pub struct DeviceInfo {
     gdpa: vk::PFN_vkGetDeviceProcAddr,
     /// Emulation state.
     pub state: Mutex<EmuState>,
+    /// Extended dynamic state emulation, where the plan has any (`eds`).
+    pub eds: Option<crate::eds::Eds>,
+    /// What the device takes of SPIR-V: modules are rewritten for it at `vkCreateShaderModule`.
+    pub spirv: spirv::Target,
 }
 
 impl DeviceInfo {
@@ -736,6 +751,14 @@ unsafe fn get_features2_inner(pd: vk::PhysicalDevice, out: *mut vk::PhysicalDevi
         types.push(vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
         types.push(vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_1_FEATURES);
     }
+    if plan.extended_dynamic_state == Route::Emulated {
+        types.push(vk::StructureType::PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT);
+    }
+    if plan.extended_dynamic_state2 == Route::Emulated {
+        types.push(vk::StructureType::PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT);
+    }
+    // The two features a shader rewrite stands for are always there.
+    types.extend(shader::STRUCTURE_TYPES);
     let mut edit = Edit::new();
     // SAFETY: the consumer's chain, valid for the call.
     let removed = unsafe { edit.detach(ptr::addr_of_mut!((*out).p_next).cast(), &types) };
@@ -759,11 +782,21 @@ unsafe fn get_features2_inner(pd: vk::PhysicalDevice, out: *mut vk::PhysicalDevi
                     v.dynamic_rendering = plan.dynamic_rendering.available().into();
                     v.synchronization2 = plan.synchronization2.available().into();
                     v.maintenance4 = plan.maintenance4.available().into();
+                    v.shader_terminate_invocation = vk::TRUE;
+                    v.shader_zero_initialize_workgroup_memory = vk::TRUE;
                     let target = &mut *node.cast::<vk::PhysicalDeviceVulkan13Features<'_>>();
                     let (s_type, p_next) = (target.s_type, target.p_next);
                     *target = v;
                     target.s_type = s_type;
                     target.p_next = p_next;
+                }
+                // What the adapter emulates, it reports.
+                vk::StructureType::PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT => {
+                    (*node.cast::<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT<'_>>()).extended_dynamic_state = vk::TRUE
+                }
+                vk::StructureType::PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT => {
+                    (*node.cast::<vk::PhysicalDeviceExtendedDynamicState2FeaturesEXT<'_>>()).extended_dynamic_state2 =
+                        vk::TRUE
                 }
                 vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_1_FEATURES => {
                     let mut set = Ext11::new();
@@ -794,7 +827,7 @@ unsafe fn get_features2_inner(pd: vk::PhysicalDevice, out: *mut vk::PhysicalDevi
                     target.s_type = s_type;
                     target.p_next = p_next;
                 }
-                _ => {}
+                _ => shader::report(node),
             }
         }
     }
@@ -959,6 +992,7 @@ unsafe extern "system" fn create_device(
     // alignment rules that Vulkan 1.3 always has (and its properties are the values of them).
     let mut texel1 = Box::new(vk::PhysicalDeviceTexelBufferAlignmentFeaturesEXT::default().texel_buffer_alignment(true));
     let mut forced: Vec<(*mut vk::Bool32, vk::Bool32)> = Vec::new();
+    let mut shader_features = shader::Features::none();
     if adapted(&plan) {
         let listed = p.listed();
         let want = |n: &str| listed.contains(n);
@@ -989,6 +1023,8 @@ unsafe extern "system" fn create_device(
                 "dynamic_rendering" => plan.dynamic_rendering != Route::Emulated,
                 "synchronization2" => plan.synchronization2 != Route::Emulated,
                 "maintenance4" => plan.maintenance4 != Route::Emulated,
+                // The two shader features are rewrites where the driver lacks them (`shader`).
+                "shader_terminate_invocation" | "shader_zero_initialize_workgroup_memory" => false,
                 _ => true,
             });
             if !missing.is_empty() {
@@ -996,6 +1032,7 @@ unsafe extern "system" fn create_device(
             }
             let mut set = Ext13::new();
             asked.extend(set.set_from(&v));
+            asked.retain(|n| *n != shader::TERMINATE_EXTENSION && *n != shader::ZERO_INIT_EXTENSION);
             // SAFETY: the chain is the consumer's; the structures of `set` outlive the call.
             unsafe {
                 edit.detach(head_slot, &[vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_3_FEATURES]);
@@ -1003,6 +1040,17 @@ unsafe extern "system" fn create_device(
                 edit.append(head_slot, linked);
             }
             keep.0 = Some(set);
+        }
+        // The shader features: the driver's where it has them, the SPIR-V rewrite otherwise.
+        let mut shader_names = Vec::new();
+        let native = (
+            plan.shader_terminate_invocation == Route::Extension,
+            plan.zero_initialize_workgroup_memory == Route::Extension,
+        );
+        // SAFETY: the consumer's chain, valid for the call; `shader_features` outlives it.
+        shader_features = unsafe { shader::Features::prepare(head_slot, &mut edit, v13, native, &mut shader_names) };
+        for n in shader_names {
+            add(n, &mut names);
         }
         if !v12.is_null() && plan.real_api < vk::API_VERSION_1_2 {
             // SAFETY: the node is the structure its type names.
@@ -1064,14 +1112,30 @@ unsafe extern "system" fn create_device(
             add("VK_KHR_timeline_semaphore", &mut names);
         }
         let texel_on = p.view().0.texel_buffer_alignment;
-        for n in [
-            "VK_EXT_extended_dynamic_state",
-            "VK_EXT_extended_dynamic_state2",
-            "VK_EXT_texel_buffer_alignment",
+        if plan.real_api < vk::API_VERSION_1_3 && texel_on && want("VK_EXT_texel_buffer_alignment") {
+            add("VK_EXT_texel_buffer_alignment", &mut names);
+        }
+        // The extended dynamic state extensions, where the plan takes them (a driver without them,
+        // or without their features, has the adapter's emulation instead: see `eds`).
+        for (route, n) in [
+            (plan.extended_dynamic_state, "VK_EXT_extended_dynamic_state"),
+            (plan.extended_dynamic_state2, "VK_EXT_extended_dynamic_state2"),
         ] {
-            if plan.real_api < vk::API_VERSION_1_3 && want(n) && (n != "VK_EXT_texel_buffer_alignment" || texel_on) {
+            if plan.real_api < vk::API_VERSION_1_3 && route == Route::Extension && want(n) {
                 add(n, &mut names);
             }
+        }
+        // The feature structures of what is emulated are not the driver's to see.
+        let mut emulated_features = Vec::new();
+        if plan.extended_dynamic_state == Route::Emulated {
+            emulated_features.push(vk::StructureType::PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT);
+        }
+        if plan.extended_dynamic_state2 == Route::Emulated {
+            emulated_features.push(vk::StructureType::PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT);
+        }
+        if !emulated_features.is_empty() {
+            // SAFETY: the consumer's chain, valid for the call.
+            unsafe { edit.detach(head_slot, &emulated_features) };
         }
         if plan.real_api < vk::API_VERSION_1_3 {
             let own: [(&str, vk::StructureType, *mut Node, *mut vk::Bool32); 3] = [
@@ -1094,8 +1158,13 @@ unsafe extern "system" fn create_device(
                     ptr::from_mut(&mut texel1.texel_buffer_alignment),
                 ),
             ];
-            for (name, ty, node, flag) in own {
-                if !want(name) || (name == "VK_EXT_texel_buffer_alignment" && !texel_on) {
+            for (k, (name, ty, node, flag)) in own.into_iter().enumerate() {
+                let taken = match k {
+                    0 => plan.extended_dynamic_state == Route::Extension,
+                    1 => plan.extended_dynamic_state2 == Route::Extension,
+                    _ => texel_on,
+                };
+                if !want(name) || !taken {
                     continue;
                 }
                 // SAFETY: the consumer's chain, valid for the call; the node is ours.
@@ -1121,6 +1190,7 @@ unsafe extern "system" fn create_device(
             (plan.maintenance4, "VK_KHR_maintenance4"),
             (plan.copy_commands2, "VK_KHR_copy_commands2"),
             (plan.timeline_semaphore, "VK_KHR_timeline_semaphore"),
+            (plan.spirv, "VK_KHR_spirv_1_4"),
         ] {
             if route == Route::Extension {
                 add(n, &mut names);
@@ -1187,6 +1257,8 @@ unsafe extern "system" fn create_device(
     // SAFETY: the device is live.
     let fns = unsafe { Fns::load(gdpa, handle) };
     let mesh = names.iter().any(|n| n.to_bytes() == b"VK_EXT_mesh_shader");
+    // SAFETY: the device is live.
+    let eds = if adapted(&plan) { unsafe { crate::eds::Eds::new(&plan, gdpa, handle) } } else { None };
     let dev = Arc::new(DeviceInfo {
         phys: p.clone(),
         handle,
@@ -1195,6 +1267,8 @@ unsafe extern "system" fn create_device(
         fns,
         gdpa,
         state: Mutex::default(),
+        eds,
+        spirv: shader_features.target(&plan),
     });
     reg().devices.write().unwrap().insert(handle.as_raw(), dev);
     vk::Result::SUCCESS
@@ -1232,18 +1306,22 @@ unsafe extern "system" fn get_device_proc_addr(device: vk::Device, name: *const 
 
 /// The adapter's own answer to a command, where the plan says it builds it.
 fn shim(dev: &DeviceInfo, name: &str) -> vk::PFN_vkVoidFunction {
+    if let Some(f) = crate::eds::shim(dev, name) {
+        return Some(f);
+    }
     let p = &dev.plan;
     let sync2 = p.synchronization2 == Route::Emulated;
     let rendering = p.dynamic_rendering == Route::Emulated;
     let m4 = p.maintenance4 == Route::Emulated;
     let copy2 = p.copy_commands2 == Route::Emulated;
-    let tracked = sync2 || rendering || copy2;
+    let tracked = sync2 || rendering || copy2 || dev.eds.is_some();
     // The image views are recorded while either facility needs their formats.
     let views = rendering || sync2;
     if let f @ Some(_) = layouts::shim(dev, name) {
         return f;
     }
     match name {
+        "vkCreateShaderModule" => address!(create_shader_module as unsafe extern "system" fn(_, _, _, _) -> _),
         "vkCmdPipelineBarrier2" if sync2 => address!(cmd_pipeline_barrier2 as unsafe extern "system" fn(_, _)),
         "vkQueueSubmit2" if sync2 => address!(queue_submit2 as unsafe extern "system" fn(_, _, _, _) -> _),
         "vkCmdWriteTimestamp2" if sync2 => address!(cmd_write_timestamp2 as unsafe extern "system" fn(_, _, _, _)),
@@ -1284,6 +1362,42 @@ fn shim(dev: &DeviceInfo, name: &str) -> vk::PFN_vkVoidFunction {
         "vkCmdResolveImage2" if copy2 => address!(cmd_resolve_image2 as unsafe extern "system" fn(_, _)),
         "vkDestroyDevice" if p.emulates() => address!(destroy_device as unsafe extern "system" fn(_, _)),
         _ => None,
+    }
+}
+
+// -- SPIR-V --
+
+unsafe extern "system" fn create_shader_module(
+    device: vk::Device,
+    info: *const vk::ShaderModuleCreateInfo<'_>,
+    alloc: *const vk::AllocationCallbacks<'_>,
+    out: *mut vk::ShaderModule,
+) -> vk::Result {
+    let Some(dev) = device_of(device) else { return vk::Result::ERROR_INITIALIZATION_FAILED };
+    let Some(create) = dev.fns.create_shader_module else { return vk::Result::ERROR_INITIALIZATION_FAILED };
+    // SAFETY: by the contract of the command.
+    let ci = unsafe { *info };
+    // SAFETY: `pCode` holds `codeSize` bytes of words, by the contract.
+    let code = unsafe { sync::slice(ci.p_code, (ci.code_size / 4) as u32) };
+    match spirv::rewrite(code, &dev.spirv) {
+        Ok(Some(words)) => {
+            let mut copy = ci;
+            copy.p_code = words.as_ptr();
+            copy.code_size = words.len() * 4;
+            // SAFETY: the driver's own command, with a copy of the consumer's arguments that
+            // lives through the call.
+            unsafe { create(device, &copy, alloc, out) }
+        }
+        Ok(None) => {
+            // SAFETY: the driver's own command.
+            unsafe { create(device, info, alloc, out) }
+        }
+        Err(why) => {
+            // The driver judges the module as it is.
+            eprintln!("metal2vulkan-adapter: {why}");
+            // SAFETY: the driver's own command.
+            unsafe { create(device, info, alloc, out) }
+        }
     }
 }
 
@@ -1545,6 +1659,9 @@ unsafe extern "system" fn allocate_command_buffers(
 
 fn forget(dev: &DeviceInfo, cb: u64) {
     reg().buffers.write().unwrap().remove(&cb);
+    if let Some(e) = &dev.eds {
+        e.forget_cb(cb);
+    }
     let mut state = dev.state.lock().unwrap();
     state.failed.remove(&cb);
     for list in state.pools.values_mut() {
@@ -1580,6 +1697,9 @@ unsafe extern "system" fn destroy_command_pool(device: vk::Device, pool: vk::Com
 unsafe extern "system" fn begin_command_buffer(cb: vk::CommandBuffer, info: *const vk::CommandBufferBeginInfo<'_>) -> vk::Result {
     let Some(dev) = device_of_cb(cb) else { return vk::Result::ERROR_INITIALIZATION_FAILED };
     dev.state.lock().unwrap().failed.remove(&cb.as_raw());
+    if let Some(e) = &dev.eds {
+        e.reset_cb(cb);
+    }
     // SAFETY: the driver's own command.
     unsafe { (dev.fns.begin_command_buffer.unwrap())(cb, info) }
 }
@@ -1597,12 +1717,19 @@ unsafe extern "system" fn end_command_buffer(cb: vk::CommandBuffer) -> vk::Resul
 unsafe extern "system" fn reset_command_buffer(cb: vk::CommandBuffer, flags: vk::CommandBufferResetFlags) -> vk::Result {
     let Some(dev) = device_of_cb(cb) else { return vk::Result::ERROR_INITIALIZATION_FAILED };
     dev.state.lock().unwrap().failed.remove(&cb.as_raw());
+    if let Some(e) = &dev.eds {
+        e.reset_cb(cb);
+    }
     // SAFETY: the driver's own command.
     unsafe { (dev.fns.reset_command_buffer.unwrap())(cb, flags) }
 }
 
 unsafe extern "system" fn destroy_device(device: vk::Device, alloc: *const vk::AllocationCallbacks<'_>) {
     let Some(dev) = device_of(device) else { return };
+    if let Some(e) = &dev.eds {
+        // SAFETY: the consumer destroys a device only when its work is done.
+        unsafe { e.teardown() };
+    }
     let (passes, framebuffers) = {
         let mut s = dev.state.lock().unwrap();
         (

@@ -1,0 +1,21 @@
+#version 450
+#extension GL_EXT_null_initializer : require
+// Every workgroup reads a neighbour's zero-initialized shared word, then leaves garbage behind: a
+// workgroup that runs after another on the same thread sees the garbage unless the initializer ran.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Out { uint data[]; } out_;
+shared uint tile[64] = {};
+shared uint total = {};
+void bump() { atomicAdd(total, 1u); }
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    uint g = gl_WorkGroupID.x;
+    out_.data[g * 64u + i] = tile[(i + 1u) & 63u];
+    barrier();
+    tile[i] = 0xdeadbeefu;
+    bump();
+    barrier();
+    if (i == 0u) {
+        out_.data[64u * 64u + g] = total;
+    }
+}

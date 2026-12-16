@@ -1,0 +1,13 @@
+#version 450
+#extension GL_EXT_null_initializer : require
+// As zero_shared.comp, but never reads gl_LocalInvocationIndex: the rewriter has to add the input.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Out { uint data[]; } out_;
+shared uint tile[64] = {};
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint g = gl_WorkGroupID.x;
+    out_.data[g * 64u + i] = tile[(i + 1u) & 63u];
+    barrier();
+    tile[i] = 0xdeadbeefu;
+}

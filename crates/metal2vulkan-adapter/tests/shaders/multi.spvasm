@@ -1,0 +1,41 @@
+; Two entry points of one module: fa reaches the workgroup variable x through a helper and
+; through a phi that names its entry block; fb has its own variable y and already reads
+; LocalInvocationIndex. Built with: spirv-as --target-env spv1.5
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %fa "fa" %x
+               OpEntryPoint GLCompute %fb "fb" %y %lii
+               OpExecutionMode %fa LocalSize 8 1 1
+               OpExecutionMode %fb LocalSize 8 1 1
+               OpDecorate %lii BuiltIn LocalInvocationIndex
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+         %u0 = OpConstant %uint 0
+         %u1 = OpConstant %uint 1
+       %null = OpConstantNull %uint
+         %pw = OpTypePointer Workgroup %uint
+         %pi = OpTypePointer Input %uint
+         %x = OpVariable %pw Workgroup %null
+         %y = OpVariable %pw Workgroup %u1
+        %lii = OpVariable %pi Input
+          %h = OpFunction %void None %fn
+         %hl = OpLabel
+               OpStore %x %u1
+               OpReturn
+               OpFunctionEnd
+         %fa = OpFunction %void None %fn
+        %fal = OpLabel
+               OpBranch %next
+       %next = OpLabel
+          %p = OpPhi %uint %u0 %fal
+          %c = OpFunctionCall %void %h
+               OpStore %x %p
+               OpReturn
+               OpFunctionEnd
+         %fb = OpFunction %void None %fn
+        %fbl = OpLabel
+          %l = OpLoad %uint %lii
+               OpStore %y %l
+               OpReturn
+               OpFunctionEnd

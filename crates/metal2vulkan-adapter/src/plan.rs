@@ -55,6 +55,10 @@ pub struct DeviceView {
     pub timeline_semaphore: bool,
     /// `VK_EXT_texel_buffer_alignment` is listed and its `texelBufferAlignment` feature is reported.
     pub texel_buffer_alignment: bool,
+    /// `VkPhysicalDeviceShaderTerminateInvocationFeatures::shaderTerminateInvocation`.
+    pub ext_shader_terminate_invocation: bool,
+    /// `VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures::shaderZeroInitializeWorkgroupMemory`.
+    pub ext_zero_initialize_workgroup_memory: bool,
 }
 
 impl DeviceView {
@@ -108,6 +112,17 @@ pub struct Plan {
     pub render_pass2: bool,
     /// Depth/stencil resolve is available (core 1.2 or `VK_KHR_depth_stencil_resolve`).
     pub depth_stencil_resolve: bool,
+    /// The SPIR-V the device takes: [`Route::Core`] is Vulkan 1.2's (up to SPIR-V 1.5),
+    /// [`Route::Extension`] is a Vulkan 1.1 device with `VK_KHR_spirv_1_4` (up to 1.4).
+    /// The translator's modules are 1.5; `spirv` lowers them to what the device takes.
+    pub spirv: Route,
+    /// `shaderTerminateInvocation`: [`Route::Extension`] is `VK_KHR_shader_terminate_invocation`
+    /// with its feature; [`Route::Emulated`] is `OpTerminateInvocation` rewritten to `OpKill`.
+    pub shader_terminate_invocation: Route,
+    /// `shaderZeroInitializeWorkgroupMemory`: [`Route::Extension`] is
+    /// `VK_KHR_zero_initialize_workgroup_memory` with its feature; [`Route::Emulated`] is the
+    /// initializer of a workgroup variable stored by the entry point.
+    pub zero_initialize_workgroup_memory: Route,
 }
 
 impl Plan {
@@ -121,6 +136,7 @@ impl Plan {
             self.extended_dynamic_state,
             self.extended_dynamic_state2,
             self.timeline_semaphore,
+            self.spirv,
         ]
         .into_iter()
         .find_map(|route| match route {
@@ -141,6 +157,8 @@ impl Plan {
             self.dynamic_rendering,
             self.maintenance4,
             self.copy_commands2,
+            self.extended_dynamic_state,
+            self.extended_dynamic_state2,
         ]
         .contains(&Route::Emulated)
     }
@@ -191,19 +209,44 @@ pub fn decide(v: &DeviceView) -> Plan {
     let maintenance4 = pick(c13, "VK_KHR_maintenance4", v.ext_maintenance4, usable, "maintenance4");
     // Region-list copies are the old copies with their structures unpacked.
     let copy_commands2 = pick(c13, "VK_KHR_copy_commands2", true, usable, "copy commands 2");
+    // Emulated by pipelines made at the draw, for the values it has (`eds`).
     let extended_dynamic_state = pick(
         c13,
         "VK_EXT_extended_dynamic_state",
         v.ext_extended_dynamic_state,
-        false,
-        "VK_EXT_extended_dynamic_state (no emulation: the state would have to be baked into pipelines)",
+        usable,
+        "VK_EXT_extended_dynamic_state",
     );
     let extended_dynamic_state2 = pick(
         c13,
         "VK_EXT_extended_dynamic_state2",
         v.ext_extended_dynamic_state2,
-        false,
-        "VK_EXT_extended_dynamic_state2 (no emulation: the state would have to be baked into pipelines)",
+        usable,
+        "VK_EXT_extended_dynamic_state2",
+    );
+    // The translator's SPIR-V is 1.5: Vulkan 1.2 takes it, Vulkan 1.1 takes up to 1.4 with the
+    // extension (which needs `VK_KHR_shader_float_controls`).
+    let spirv = if v.core(2) {
+        Route::Core
+    } else if usable && v.has("VK_KHR_spirv_1_4") && v.has("VK_KHR_shader_float_controls") {
+        Route::Extension
+    } else {
+        Route::Unavailable("SPIR-V 1.4 (VK_KHR_spirv_1_4 with VK_KHR_shader_float_controls)")
+    };
+    // Two features of Vulkan 1.3 that a shader rewrite stands for where the device lacks them.
+    let shader_terminate_invocation = pick(
+        c13,
+        "VK_KHR_shader_terminate_invocation",
+        v.ext_shader_terminate_invocation,
+        true,
+        "",
+    );
+    let zero_initialize_workgroup_memory = pick(
+        c13,
+        "VK_KHR_zero_initialize_workgroup_memory",
+        v.ext_zero_initialize_workgroup_memory,
+        true,
+        "",
     );
     let raster_order = if v.has("VK_EXT_rasterization_order_attachment_access") {
         RasterOrder::Native
@@ -225,6 +268,9 @@ pub fn decide(v: &DeviceView) -> Plan {
         raster_order,
         render_pass2,
         depth_stencil_resolve,
+        spirv,
+        shader_terminate_invocation,
+        zero_initialize_workgroup_memory,
     };
     plan.viable = usable && plan.refusal().is_none();
     plan
@@ -331,6 +377,7 @@ pub const EXTENSION_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("VK_KHR_create_renderpass2", &["VK_KHR_multiview", "VK_KHR_maintenance2"]),
     ("VK_KHR_buffer_device_address", &["VK_KHR_device_group"]),
     ("VK_EXT_descriptor_indexing", &["VK_KHR_maintenance3"]),
+    ("VK_KHR_spirv_1_4", &["VK_KHR_shader_float_controls"]),
 ];
 
 #[cfg(test)]
@@ -413,6 +460,8 @@ mod tests {
             &[
                 "VK_KHR_timeline_semaphore",
                 "VK_KHR_create_renderpass2",
+                "VK_KHR_spirv_1_4",
+                "VK_KHR_shader_float_controls",
                 "VK_EXT_extended_dynamic_state",
                 "VK_EXT_extended_dynamic_state2",
             ],
@@ -424,6 +473,7 @@ mod tests {
         assert!(p.viable, "{:?}", p.refusal());
         assert_eq!(p.timeline_semaphore, Route::Extension);
         assert_eq!(p.synchronization2, Route::Emulated);
+        assert_eq!(p.spirv, Route::Extension);
         assert!(p.render_pass2 && !p.depth_stencil_resolve);
         // No create-renderpass2: dynamic rendering has nothing to be built from.
         let mut w = v.clone();
@@ -432,12 +482,85 @@ mod tests {
     }
 
     #[test]
-    fn without_extended_dynamic_state_the_adapter_says_why_it_cannot() {
+    fn a_1_1_driver_without_spirv_1_4_is_not_adapted() {
+        let mut v = view(
+            vk::API_VERSION_1_1,
+            &[
+                "VK_KHR_timeline_semaphore",
+                "VK_KHR_create_renderpass2",
+                "VK_EXT_extended_dynamic_state",
+                "VK_EXT_extended_dynamic_state2",
+            ],
+        );
+        v.timeline_semaphore = true;
+        v.ext_extended_dynamic_state = true;
+        v.ext_extended_dynamic_state2 = true;
+        for listed in [&[][..], &["VK_KHR_spirv_1_4"][..], &["VK_KHR_shader_float_controls"][..]] {
+            let mut w = v.clone();
+            w.extensions.extend(listed.iter().map(|s| s.to_string()));
+            let p = decide(&w);
+            assert!(!p.viable, "{listed:?}");
+            assert!(p.refusal().unwrap().contains("SPIR-V 1.4"));
+        }
+        v.extensions.insert("VK_KHR_spirv_1_4".into());
+        v.extensions.insert("VK_KHR_shader_float_controls".into());
+        assert!(decide(&v).viable);
+        // Vulkan 1.2 takes SPIR-V 1.5 itself.
+        v.api = vk::API_VERSION_1_2;
+        v.extensions.clear();
+        assert_eq!(decide(&v).spirv, Route::Core);
+    }
+
+    #[test]
+    fn the_shader_features_are_rewrites_where_the_driver_lacks_them() {
         let mut v = view(vk::API_VERSION_1_2, &[]);
         v.timeline_semaphore = true;
         let p = decide(&v);
-        assert!(!p.viable);
-        assert!(p.refusal().unwrap().contains("extended_dynamic_state"));
+        assert_eq!(p.shader_terminate_invocation, Route::Emulated);
+        assert_eq!(p.zero_initialize_workgroup_memory, Route::Emulated);
+        // Listed, but the feature is not there: the same.
+        v.extensions.insert("VK_KHR_shader_terminate_invocation".into());
+        assert_eq!(decide(&v).shader_terminate_invocation, Route::Emulated);
+        v.ext_shader_terminate_invocation = true;
+        assert_eq!(decide(&v).shader_terminate_invocation, Route::Extension);
+        v.api = vk::API_VERSION_1_3;
+        assert_eq!(decide(&v).zero_initialize_workgroup_memory, Route::Core);
+    }
+
+    #[test]
+    fn without_extended_dynamic_state_the_adapter_emulates_it() {
+        let mut v = view(vk::API_VERSION_1_2, &[]);
+        v.timeline_semaphore = true;
+        let p = decide(&v);
+        assert!(p.viable, "{:?}", p.refusal());
+        assert_eq!(p.extended_dynamic_state, Route::Emulated);
+        assert_eq!(p.extended_dynamic_state2, Route::Emulated);
+        assert!(p.emulates());
+    }
+
+    #[test]
+    fn the_two_groups_of_extended_dynamic_state_route_on_their_own() {
+        // The extension listed but its feature off is no extension; the other group is the driver's.
+        let mut v = view(
+            vk::API_VERSION_1_2,
+            &["VK_EXT_extended_dynamic_state", "VK_EXT_extended_dynamic_state2"],
+        );
+        v.timeline_semaphore = true;
+        v.ext_extended_dynamic_state2 = true;
+        let p = decide(&v);
+        assert!(p.viable);
+        assert_eq!(p.extended_dynamic_state, Route::Emulated);
+        assert_eq!(p.extended_dynamic_state2, Route::Extension);
+        // Alone, with nothing else emulated, it still counts as an adapted device.
+        let mut w = view(vk::API_VERSION_1_2, &["VK_KHR_synchronization2", "VK_KHR_dynamic_rendering", "VK_KHR_maintenance4", "VK_KHR_copy_commands2"]);
+        w.timeline_semaphore = true;
+        w.ext_synchronization2 = true;
+        w.ext_dynamic_rendering = true;
+        w.ext_maintenance4 = true;
+        let p = decide(&w);
+        assert_eq!(p.synchronization2, Route::Extension);
+        assert_eq!(p.extended_dynamic_state, Route::Emulated);
+        assert!(p.emulates());
     }
 
     #[test]

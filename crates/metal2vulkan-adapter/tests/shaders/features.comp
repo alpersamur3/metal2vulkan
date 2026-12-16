@@ -1,0 +1,15 @@
+#version 450
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 8) in;
+layout(buffer_reference, std430) buffer Ref { uint v; };
+layout(std430, binding = 0) buffer Bytes { uint8_t b[]; } bytes;
+layout(std430, binding = 1) buffer Many { uint v[]; } many[];
+layout(push_constant) uniform P { Ref r; } p;
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    many[nonuniformEXT(i)].v[0] = uint(bytes.b[i]);
+    p.r.v = i;
+}

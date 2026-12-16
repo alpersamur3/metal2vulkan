@@ -1,0 +1,13 @@
+#version 450
+#pragma use_vulkan_memory_model
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_null_initializer : require
+layout(local_size_x = 8) in;
+layout(std430, binding = 0) buffer B { uint v[]; } b;
+shared uint s[8] = {};
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    b.v[i] = s[(i + 1u) & 7u];
+    barrier();
+    s[i] = i;
+}
