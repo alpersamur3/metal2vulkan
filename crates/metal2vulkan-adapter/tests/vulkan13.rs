@@ -62,6 +62,7 @@ fn mask(version: u32, hidden: &[&str]) -> Mask {
     Mask {
         max_version: version,
         hidden_extensions: hidden.iter().map(|s| s.to_string()).collect(),
+        ..Mask::default()
     }
 }
 
@@ -644,4 +645,123 @@ fn a_1_3_driver_passes_through() {
         },
         true,
     );
+}
+
+/// The index (as `VkBool32` members of `VkPhysicalDeviceFeatures`) the vouch test vouches for.
+static VOUCHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+fn vouch_one(_: &vk::PhysicalDeviceProperties) -> vk::PhysicalDeviceFeatures {
+    let mut f = vk::PhysicalDeviceFeatures::default();
+    let i = VOUCHED.load(std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: `VkPhysicalDeviceFeatures` is an array of `VkBool32`.
+    let all = unsafe { &mut *std::ptr::from_mut(&mut f).cast::<[vk::Bool32; 55]>() };
+    if i < all.len() {
+        all[i] = vk::TRUE;
+    }
+    f
+}
+
+fn as_bools(f: &mut vk::PhysicalDeviceFeatures) -> &mut [vk::Bool32; 55] {
+    // SAFETY: as above.
+    unsafe { &mut *std::ptr::from_mut(f).cast::<[vk::Bool32; 55]>() }
+}
+
+/// A feature the consumer vouches for is reported, and device creation asks the driver for it
+/// neither in `pEnabledFeatures` nor in `VkPhysicalDeviceFeatures2` (the validation layer, below
+/// the adapter, would report a request for a feature the driver lacks). A hidden feature is not
+/// reported.
+#[test]
+fn vouched_and_hidden_features() {
+    assert_eq!(std::mem::size_of::<vk::PhysicalDeviceFeatures>(), 55 * 4);
+    let unvalidated = std::env::var_os("ADAPTER_TEST_UNVALIDATED").is_some();
+    // SAFETY: loads the system loader.
+    let loader = unsafe { ash::Entry::load() }.expect("a Vulkan loader");
+    // The driver's own features, through the loader directly.
+    let (real, hide_index) = unsafe {
+        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
+        let i = loader.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None).unwrap();
+        let pd = i.enumerate_physical_devices().unwrap()[0];
+        let mut f = i.get_physical_device_features(pd);
+        i.destroy_instance(None);
+        let all = *as_bools(&mut f);
+        let absent = all.iter().position(|&b| b == 0).expect("a feature the driver lacks");
+        let present = all.iter().position(|&b| b != 0).expect("a feature the driver has");
+        VOUCHED.store(absent, std::sync::atomic::Ordering::SeqCst);
+        (all, present)
+    };
+    let mut hidden = vk::PhysicalDeviceFeatures::default();
+    as_bools(&mut hidden)[hide_index] = vk::TRUE;
+    let mask = Mask { hidden_features: hidden, vouch: Some(vouch_one), ..Mask::default() };
+    let adapter = install(loader.static_fn().get_instance_proc_addr, mask).expect("an adapter slot");
+    // SAFETY: the adapter's entry point answers as a driver's.
+    let entry = unsafe {
+        ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr: adapter.get_instance_proc_addr() })
+    };
+    let layer = c"VK_LAYER_KHRONOS_validation";
+    let has_layer = unsafe { entry.enumerate_instance_layer_properties() }
+        .unwrap()
+        .iter()
+        .any(|l| l.layer_name_as_c_str() == Ok(layer));
+    assert!(has_layer || unvalidated, "no validation layer: run tests/run.sh");
+    let layers: Vec<*const i8> = if has_layer { vec![layer.as_ptr()] } else { vec![] };
+    let extensions = [ash::ext::debug_utils::NAME.as_ptr()];
+    let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+    let instance = unsafe {
+        entry.create_instance(
+            &vk::InstanceCreateInfo::default()
+                .application_info(&app)
+                .enabled_layer_names(&layers)
+                .enabled_extension_names(&extensions),
+            None,
+        )
+    }
+    .unwrap();
+    let messages: Messages = Arc::default();
+    let debug = ash::ext::debug_utils::Instance::new(&entry, &instance);
+    let messenger = unsafe {
+        debug.create_debug_utils_messenger(
+            &vk::DebugUtilsMessengerCreateInfoEXT::default()
+                .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR | vk::DebugUtilsMessageSeverityFlagsEXT::WARNING)
+                .message_type(vk::DebugUtilsMessageTypeFlagsEXT::GENERAL | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION)
+                .pfn_user_callback(Some(on_message))
+                .user_data(Arc::as_ptr(&messages) as *mut c_void),
+            None,
+        )
+    }
+    .unwrap();
+    let pd = unsafe { instance.enumerate_physical_devices() }.unwrap()[0];
+    let vouched = VOUCHED.load(std::sync::atomic::Ordering::SeqCst);
+    let mut f = unsafe { instance.get_physical_device_features(pd) };
+    assert_eq!(as_bools(&mut f)[vouched], vk::TRUE, "vouched feature reported");
+    assert_eq!(as_bools(&mut f)[hide_index], vk::FALSE, "hidden feature not reported");
+    let mut f2 = vk::PhysicalDeviceFeatures2::default();
+    unsafe { instance.get_physical_device_features2(pd, &mut f2) };
+    assert_eq!(as_bools(&mut f2.features)[vouched], vk::TRUE);
+    assert_eq!(as_bools(&mut f2.features)[hide_index], vk::FALSE);
+    let others = as_bools(&mut f2.features).iter().enumerate().filter(|(i, _)| *i != vouched && *i != hide_index).all(|(i, &b)| b == real[i]);
+    assert!(others, "only the two members change");
+    // Ask for it both ways.
+    let priority = [1.0f32];
+    let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&priority)];
+    let mut want = vk::PhysicalDeviceFeatures::default();
+    as_bools(&mut want)[vouched] = vk::TRUE;
+    for in_chain in [false, true] {
+        let mut wanted2 = vk::PhysicalDeviceFeatures2::default().features(want);
+        let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
+        if in_chain {
+            info = info.push_next(&mut wanted2);
+        } else {
+            info = info.enabled_features(&want);
+        }
+        let device = unsafe { instance.create_device(pd, &info, None) }.expect("a device");
+        // The consumer's chain is as it left it.
+        assert_eq!(as_bools(&mut wanted2.features)[vouched], vk::TRUE);
+        unsafe { device.destroy_device(None) };
+    }
+    unsafe {
+        debug.destroy_debug_utils_messenger(messenger, None);
+        instance.destroy_instance(None);
+    }
+    let found = messages.lock().unwrap();
+    assert!(found.is_empty(), "validation messages:\n{}", found.join("\n---\n"));
 }

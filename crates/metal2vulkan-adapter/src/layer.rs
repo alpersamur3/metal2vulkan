@@ -26,13 +26,26 @@ pub struct Mask {
     pub max_version: u32,
     /// Device extensions the driver does not list.
     pub hidden_extensions: Vec<String>,
+    /// Core features the driver does not report (a member set to `VK_TRUE` is hidden), for tests
+    /// that take a feature away from a driver that has it.
+    pub hidden_features: vk::PhysicalDeviceFeatures,
+    /// The consumer's word for core features a driver does not report but runs correctly: called
+    /// once per physical device with the driver's properties; each member it sets is reported as
+    /// present, and left out of what `vkCreateDevice` asks the driver for. The adapter itself
+    /// reads no vendor, device or driver identity: the decision is the consumer's.
+    pub vouch: Option<Vouch>,
 }
+
+/// See [`Mask::vouch`].
+pub type Vouch = fn(&vk::PhysicalDeviceProperties) -> vk::PhysicalDeviceFeatures;
 
 impl Default for Mask {
     fn default() -> Mask {
         Mask {
             max_version: u32::MAX,
             hidden_extensions: Vec::new(),
+            hidden_features: vk::PhysicalDeviceFeatures::default(),
+            vouch: None,
         }
     }
 }
@@ -126,11 +139,76 @@ struct PhysInfo {
     inst: Arc<InstanceInfo>,
     handle: vk::PhysicalDevice,
     view: OnceLock<(DeviceView, Plan)>,
+    features: OnceLock<FeatureEdit>,
+}
+
+/// The core features the mask hides and the consumer vouches for, as `VkBool32` arrays.
+struct FeatureEdit {
+    hide: Vec<bool>,
+    /// Vouched for and not reported by the driver itself.
+    vouched: Vec<bool>,
+}
+
+const FEATURE_COUNT: usize = std::mem::size_of::<vk::PhysicalDeviceFeatures>() / 4;
+
+fn bools(f: &mut vk::PhysicalDeviceFeatures) -> &mut [vk::Bool32; FEATURE_COUNT] {
+    // SAFETY: `VkPhysicalDeviceFeatures` is `FEATURE_COUNT` `VkBool32` members, `repr(C)`.
+    unsafe { &mut *ptr::from_mut(f).cast::<[vk::Bool32; FEATURE_COUNT]>() }
+}
+
+impl FeatureEdit {
+    /// Apply to what the driver reports.
+    fn report(&self, f: &mut vk::PhysicalDeviceFeatures) {
+        for (i, b) in bools(f).iter_mut().enumerate() {
+            if self.hide[i] {
+                *b = vk::FALSE;
+            } else if self.vouched[i] {
+                *b = vk::TRUE;
+            }
+        }
+    }
+
+    /// Apply to what device creation asks the driver for.
+    fn strip(&self, f: &mut vk::PhysicalDeviceFeatures) {
+        for (i, b) in bools(f).iter_mut().enumerate() {
+            if self.vouched[i] {
+                *b = vk::FALSE;
+            }
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.hide.iter().chain(&self.vouched).any(|&b| b)
+    }
 }
 
 impl PhysInfo {
     fn plan(&self) -> Plan {
         self.view().1
+    }
+
+    fn feature_edit(&self) -> &FeatureEdit {
+        self.features.get_or_init(|| {
+            let mask = &self.inst.cfg.mask;
+            let mut hide = mask.hidden_features;
+            let hide: Vec<bool> = bools(&mut hide).iter().map(|&b| b != 0).collect();
+            let mut vouched = vec![false; FEATURE_COUNT];
+            if let Some(vouch) = mask.vouch {
+                // SAFETY: the physical device belongs to the live instance.
+                let (props, mut real) = unsafe {
+                    (
+                        self.inst.fp.get_physical_device_properties(self.handle),
+                        self.inst.fp.get_physical_device_features(self.handle),
+                    )
+                };
+                let mut said = vouch(&props);
+                let real = *bools(&mut real);
+                for (i, &b) in bools(&mut said).iter().enumerate() {
+                    vouched[i] = b != 0 && real[i] == 0 && !hide[i];
+                }
+            }
+            FeatureEdit { hide, vouched }
+        })
     }
 
     fn listed(&self) -> &BTreeSet<String> {
@@ -377,6 +455,7 @@ unsafe extern "system" fn get_instance_proc_addr<const N: usize>(
         "vkGetPhysicalDeviceProperties2" | "vkGetPhysicalDeviceProperties2KHR" => {
             address!(get_properties2 as unsafe extern "system" fn(_, _))
         }
+        "vkGetPhysicalDeviceFeatures" => address!(get_features as unsafe extern "system" fn(_, _)),
         "vkGetPhysicalDeviceFeatures2" | "vkGetPhysicalDeviceFeatures2KHR" => {
             address!(get_features2 as unsafe extern "system" fn(_, _))
         }
@@ -519,6 +598,7 @@ unsafe extern "system" fn enumerate_physical_devices(
                     inst: info.clone(),
                     handle: h,
                     view: OnceLock::new(),
+                    features: OnceLock::new(),
                 })
             });
         }
@@ -607,7 +687,24 @@ unsafe extern "system" fn get_properties2(pd: vk::PhysicalDevice, out: *mut vk::
     }
 }
 
+unsafe extern "system" fn get_features(pd: vk::PhysicalDevice, out: *mut vk::PhysicalDeviceFeatures) {
+    let Some(p) = phys(pd) else { return };
+    // SAFETY: the driver's own command.
+    unsafe { (p.inst.fp.fp_v1_0().get_physical_device_features)(pd, out) };
+    // SAFETY: a valid out pointer.
+    p.feature_edit().report(unsafe { &mut *out });
+}
+
 unsafe extern "system" fn get_features2(pd: vk::PhysicalDevice, out: *mut vk::PhysicalDeviceFeatures2<'_>) {
+    // SAFETY: by the contract of the command.
+    unsafe { get_features2_inner(pd, out) };
+    if let Some(p) = phys(pd) {
+        // SAFETY: a valid out pointer.
+        p.feature_edit().report(unsafe { &mut (*out).features });
+    }
+}
+
+unsafe fn get_features2_inner(pd: vk::PhysicalDevice, out: *mut vk::PhysicalDeviceFeatures2<'_>) {
     let Some(p) = phys(pd) else { return };
     let real = p.inst.fp.fp_v1_1().get_physical_device_features2;
     let plan = p.plan();
@@ -1014,6 +1111,31 @@ unsafe extern "system" fn create_device(
             i += 1;
         }
     }
+    // Vouched-for features are the consumer's word, not the driver's: left out of the request.
+    let edit_features = p.feature_edit();
+    let mut enabled_copy: Option<Box<vk::PhysicalDeviceFeatures>> = None;
+    if edit_features.any() {
+        if !ci.p_enabled_features.is_null() {
+            // SAFETY: the consumer's structure, read only.
+            let mut f = Box::new(unsafe { *ci.p_enabled_features });
+            edit_features.strip(&mut f);
+            ci.p_enabled_features = ptr::from_ref(&*f);
+            enabled_copy = Some(f);
+        }
+        // SAFETY: the consumer's chain, valid for the call.
+        let f2 = unsafe { chain::find(ci.p_next, vk::StructureType::PHYSICAL_DEVICE_FEATURES_2) };
+        if !f2.is_null() {
+            // SAFETY: the node is a `VkPhysicalDeviceFeatures2`; each member changed is restored.
+            let features = unsafe { &mut (*f2.cast::<vk::PhysicalDeviceFeatures2<'_>>()).features };
+            let before = *bools(features);
+            edit_features.strip(features);
+            for (i, b) in bools(features).iter_mut().enumerate() {
+                if *b != before[i] {
+                    forced.push((ptr::from_mut(b), before[i]));
+                }
+            }
+        }
+    }
     let pointers: Vec<*const c_char> = names.iter().map(|n| n.as_ptr()).collect();
     ci.enabled_extension_count = pointers.len() as u32;
     ci.pp_enabled_extension_names = pointers.as_ptr();
@@ -1022,6 +1144,7 @@ unsafe extern "system" fn create_device(
     drop(edit);
     drop(keep);
     drop(keep11);
+    drop(enabled_copy);
     for (flag, old) in forced {
         // SAFETY: the consumer's structure, set above.
         unsafe { *flag = old };

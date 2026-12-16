@@ -44,5 +44,5 @@ pub mod plan;
 mod render;
 pub mod sync;
 
-pub use layer::{install, Adapter, Error, Mask, SLOTS};
+pub use layer::{install, Adapter, Error, Mask, Vouch, SLOTS};
 pub use plan::{decide, DeviceView, Plan, RasterOrder, Route};
