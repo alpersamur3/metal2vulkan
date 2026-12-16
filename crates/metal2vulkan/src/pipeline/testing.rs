@@ -242,6 +242,11 @@ pub fn fragment_inputs(
     inputs.rotated_factors =
         crate::pipeline::color_writes::rotated_factors(&r.color_attachments, p);
     inputs.rotated_blends = crate::pipeline::color_writes::rotated_blends(&r.color_attachments, p);
+    inputs.dual_source_blends = crate::pipeline::color_writes::dual_source_blends(
+        &r.color_attachments,
+        r.alpha_to_coverage,
+        p,
+    );
     inputs.texture_write_rounding = r.texture_write_rounding_mode;
     inputs
 }

@@ -102,6 +102,43 @@ fn ready(unvalidated: bool) {
 /// [`UNVALIDATED`], an instance without the layer, whose devices name none. The guard's check runs
 /// when it drops ([`Watch`]).
 pub(crate) fn instance(extensions: &[&CStr]) -> Validated {
+    open(extensions, bare)
+}
+
+/// [`instance`] behind the adapter (`metal2vulkan_adapter`) over the system's loader, which shows
+/// every device as `mask` hides it: a test of a device that lacks what the lab's has (a feature, an
+/// extension), so that the Vulkan device and the translator's description both lack it, and the
+/// layer checks that nothing hidden is called. The loader and the adapter's slot stay for the
+/// process.
+pub(crate) fn adapted_instance(
+    extensions: &[&CStr],
+    mask: metal2vulkan_adapter::Mask,
+) -> Validated {
+    open(extensions, |extensions| adapted(extensions, mask))
+}
+
+fn adapted(extensions: &[&CStr], mask: metal2vulkan_adapter::Mask) -> Instance {
+    assert!(
+        direct_driver().is_none(),
+        "{}: an adapted instance takes the loader's drivers, not {DIRECT_DRIVER}'s",
+        test_name()
+    );
+    // SAFETY: the system's loader, which stays loaded for the process (forgotten below).
+    let entry = unsafe { ash::Entry::load() }
+        .unwrap_or_else(|error| panic!("{}: a loader: {error}", test_name()));
+    let adapter = metal2vulkan_adapter::install(entry.static_fn().get_instance_proc_addr, mask)
+        .unwrap_or_else(|error| panic!("{}: an adapter: {error}", test_name()));
+    // SAFETY: the adapter's entry answers like a driver's, over a loader that is never unloaded.
+    let made = unsafe { Instance::from_driver(adapter.get_instance_proc_addr(), extensions) };
+    std::mem::forget(entry);
+    std::mem::forget(adapter);
+    made.unwrap_or_else(|error| panic!("{}: an adapted instance: {error}", test_name()))
+}
+
+/// What names the direct driver.
+const DIRECT_DRIVER: &str = "M2V_DIRECT_DRIVER";
+
+fn open(extensions: &[&CStr], make: impl FnOnce(&[&CStr]) -> Instance) -> Validated {
     let test = test_name();
     let unvalidated = unvalidated();
     ready(unvalidated);
@@ -109,7 +146,7 @@ pub(crate) fn instance(extensions: &[&CStr]) -> Validated {
         !OPEN.swap(true, Ordering::AcqRel),
         "{test}: a second instance in the process: its layer's log is one file per process"
     );
-    let instance = bare(extensions);
+    let instance = make(extensions);
     let watch = Watch {
         instance: std::sync::Arc::downgrade(&instance.shared),
         test: test.clone(),

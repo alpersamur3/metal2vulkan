@@ -50,6 +50,7 @@ mod engine_device_arena;
 mod engine_dispatch;
 mod engine_divergent_barriers;
 mod engine_draw_bases;
+mod engine_dual_source_blend;
 mod engine_dynamic_libraries;
 mod engine_extended_range;
 mod engine_fast_math_order;

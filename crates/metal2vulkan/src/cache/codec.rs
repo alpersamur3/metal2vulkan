@@ -52,8 +52,8 @@ use crate::pipeline::layout::{
     BindingSource, DescriptorBinding, DescriptorSetLayout, PipelineLayout, PushConstantRange,
 };
 use crate::pipeline::lower_inputs::{
-    ChannelWrite, ExtendedRangeColor, ExtendedUnormBlend, ExtendedUnormColor, FactorLane,
-    VertexFetch,
+    BlendRange, ChannelWrite, DualSourceBlend, ExtendedRangeColor, ExtendedUnormBlend,
+    ExtendedUnormColor, FactorLane, VertexFetch,
 };
 use crate::pipeline::stage_io::{
     CoverageLoop, CoverageLoopRefusal, DepthCompares, DepthMode, Interpolation as IoInterpolation,
@@ -893,6 +893,7 @@ codec_enum! {
         DepthRangeFold,
         GroupCountsAddress,
         FetchedPlane { color },
+        BlendColor,
     }
     Symbol { Binding(f0), DescriptorSet(f0), Location(f0), Component(f0), SpecId(f0) }
 }
@@ -1129,7 +1130,8 @@ codec_struct! {
         position_depth, coverage_loop, color_writes, rounded_colors, primitive_inputs,
         early_fragment_tests, extended_range_colors, extended_unorm_colors, unattached_colors,
         sample_mask,
-        rotated_colors, rotated_factors, rotated_blends, decoded_fetches,
+        rotated_colors, rotated_factors, rotated_blends, dual_source_blends, dual_source_seconds,
+        decoded_fetches,
         texture_write_rounding, uniform_outputs, uniform_inputs, instanced_attributes,
         half_blend_colors, half_fast_colors, float_blend_colors, zero_indices,
         word_colors, alpha_in_red_colors, alpha_test, depth_compares,
@@ -1142,6 +1144,10 @@ codec_struct! {
     ExtendedUnormBlend {
         source_rgb, destination_rgb, rgb_operation, source_alpha, destination_alpha,
         alpha_operation,
+    }
+    DualSourceBlend {
+        source_rgb, destination_rgb, rgb_operation, source_alpha, destination_alpha,
+        alpha_operation, range,
     }
     PulledInput { index, ty, fetch }
     StageInInput { index, ty, fetch }
@@ -1180,6 +1186,7 @@ codec_enum! {
     }
     WordAttachment { Packed16 { fields }, Srgb8 { fields }, Rgb9e5 }
     FactorLane { Zero, One, Output(f0) }
+    BlendRange { Unit, Signed, Unbounded }
     TextureWriteRoundingMode { TowardZero, NearestEven }
     CompareFunction { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always }
     CoverageLoopRefusal {

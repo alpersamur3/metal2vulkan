@@ -209,7 +209,7 @@ pub(crate) fn held(
 
 /// Output `x` (form `f`) as a `vec4` of `f32` lanes: a color lane the output lacks 0, a missing
 /// alpha 1.
-fn four_lanes(fb: &mut FunctionBuilder<'_>, f: Form, x: Value) -> BResult<Value> {
+pub(super) fn four_lanes(fb: &mut FunctionBuilder<'_>, f: Form, x: Value) -> BResult<Value> {
     Ok(match f.lanes {
         4 => x,
         lanes => {

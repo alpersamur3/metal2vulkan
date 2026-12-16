@@ -2264,6 +2264,15 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
             if cx.stage == Stage::Fragment && cx.inputs.rotated_factors.contains_key(&color) {
                 continue;
             }
+            // The second output a fragment function's own blend consumes, for lack of dual-source
+            // blending (`LoweringInputs::dual_source_blends`): read from the returned value
+            // and declared nowhere.
+            if cx.stage == Stage::Fragment && cx.inputs.dual_source_blends.contains_key(&color) {
+                let f = io_form(cx, ty)?;
+                if super::dual_blend::plan_second(cx, color, o.field, f) {
+                    continue;
+                }
+            }
             // A write of an extended-range attachment (the raw texel's through the interface)
             // reads no second output, as Metal's unblended write there reads none: it is stored
             // nowhere, where the interface's raw texel refused it `Format`.
@@ -2348,6 +2357,8 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
             } if cx.stage == Stage::Fragment => {
                 let nan_free = super::returns_no_nan(cx, o.field);
                 super::color_write::plan(cx, color, link.form, nan_free)?;
+                super::dual_blend::plan_first(cx, color, link.form)
+                    .map_err(|e| e.at_attachment(Attachment::Color(color)))?;
                 Some(color)
             }
             _ => None,

@@ -659,6 +659,13 @@ pub enum PushField {
     /// unorm code as Metal's alpha test compares it (`bind::alpha_test_code` of the reference),
     /// which the function compares its color 0's alpha's code with.
     AlphaTestReference,
+    /// The render encoder's blend color (`setBlendColorRed:green:blue:alpha:`) for a fragment
+    /// function compiled under `LoweringInputs::dual_source_blends` whose blend takes the blend
+    /// color or its alpha as a factor: one `uvec4` holding the bits of four `f32`s, `[red, green,
+    /// blue, alpha]`, which the function evaluates its own blend with where Vulkan's dynamic blend
+    /// constants, which only the fixed-function blend reads, do not reach it. Metal's default
+    /// until the encoder sets it: zero.
+    BlendColor,
     /// Under the identity domains, the sampler a sample takes through a constexpr sampler
     /// (`SamplerRef::Constexpr`), used as the field's [`CombinedSampler`] states: one `u32`, the
     /// index (1 to 3,999, `docs/RESOURCE-ID.md`) of the element of the set-1 sampler array of the

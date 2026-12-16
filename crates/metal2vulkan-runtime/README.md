@@ -5550,6 +5550,33 @@ cache is answered compile-required on both.
   image through a descriptor, which the identity domains the runtime compiles under hold none of.
   The states-only plays of the 35 replay streams on lavapipe refuse none of their render or compute
   states.
+- On a device without `dualSrcBlend` that enables the colour feature of
+  `VK_EXT_rasterization_order_attachment_access` and has no attachment feedback loop, a blend that
+  names a `Source1*` factor is evaluated in the fragment function (`LoweringInputs::dual_source_blends`):
+  it reads the attachment's destination through its input attachment in place, in the order a
+  fixed-function blend takes it, applies Vulkan's blend equations of its blending chapter to the
+  function's first and second outputs, the destination and the encoder's blend color
+  (`PushField::BlendColor`, written at each draw), with every operand and factor clamped to `[0, 1]`
+  (an unsigned normalized or sRGB attachment) or `[-1, 1]` (a signed normalized one), and stores the
+  result under the descriptor's write mask with Vulkan's blend off. The second output is declared
+  nowhere. The blend is that of the device's own blend unit up to the arithmetic, which is the
+  device's: `f32` in the function against whatever precision the unit has, and Metal's own blend,
+  which is not measured, may round otherwise than either. Not built, and kept as the refusal naming
+  `dualSrcBlend` (`Unsupported`): a device without the ordered colour access or with the attachment
+  feedback loop (no coherent read of the destination exists there, and no approximation is
+  built: an unordered read races between overlapping fragments of one draw, and the two-draw form,
+  the destination scaled by the second source's factor under Vulkan's blend and then the source
+  added, equals Metal's only where the draw's primitives do not overlap, the source factor does
+  not read the destination, and the format holds the intermediate, while it runs the function's
+  side effects twice and splits the depth and stencil tests across two draws); an attachment at or past `IN_PLACE_COLORS`, of an integer, word,
+  extended-range, YCbCr or rotated format, or one that holds Metal's alpha in red; alpha to
+  coverage at colour 0, whose coverage reads the alpha the function would blend, and alpha to one,
+  which sets the fragment's alpha before a blend the function does not see; and a function whose
+  second output is declared where no blend reads it. The pipeline draws in a pass of the own
+  inputs form alone: a draw in a pass whose other colour takes no input attachment usage, or whose
+  target image takes none, is `DrawKind::FetchedAttachment`. A draw from an indirect command
+  buffer reads a blend color of zero. The function's blend colour field adds 16 bytes to its
+  push block where a factor names it.
 - On a device that does not list `VK_EXT_shader_stencil_export`, a fragment function's `[[stencil]]`
   output is drawn by bits (`RuntimeFact::StencilBitDraws`). Each draw through its state is drawn
   once under the stencil reference 0, then once for each bit of the low 8 of the write masks of the
@@ -7411,9 +7438,15 @@ refuses a pipeline of any other operation (Known gaps of render encoders).
 ### Dual-source blending
 
 A fragment function's second output for colour attachment 0 is the blend's second source where
-the device reports the feature below. Elsewhere the translator refuses any pipeline whose
-fragment function declares it, whether or not a blend reads it, and lowers in the fragment
-function the extended-range blends that would take it.
+the device reports the feature below. Elsewhere there are two forms, chosen by the device's
+queries alone. Where the device enables the colour feature of
+`VK_EXT_rasterization_order_attachment_access` and has no attachment feedback loop, a pipeline whose blend names a `Source1*` factor draws through the
+own inputs form of its pass (`crate::render_pass`): the fragment function reads the attachment's
+texel in place, evaluates Metal's blend itself from its two outputs, the texel and the encoder's
+blend color, and stores the result with Vulkan's blend off (Known gaps of render pipeline
+states). Elsewhere the translator refuses any pipeline whose fragment function declares the
+second output, whether or not a blend reads it, and lowers in the fragment function the
+extended-range blends that would take it.
 
 | Dual-source feature | Structure | Used for |
 |---|---|---|

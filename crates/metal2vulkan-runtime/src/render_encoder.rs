@@ -2357,7 +2357,13 @@ impl RenderCommandEncoder {
 
     /// `setBlendColorRed:green:blue:alpha:`. Metal's default is zero.
     pub fn set_blend_color(&mut self, red: f32, green: f32, blue: f32, alpha: f32) {
-        self.blend_color = [red, green, blue, alpha];
+        let color = [red, green, blue, alpha];
+        // A fragment function that evaluates its own blend reads the color from the push bytes
+        // (`FieldValue::BlendColor`): they are filled again where it changed.
+        if color.map(f32::to_bits) != self.blend_color.map(f32::to_bits) {
+            self.push_filled = false;
+        }
+        self.blend_color = color;
         self.dirty |= BLEND;
     }
 
@@ -4249,6 +4255,7 @@ impl RenderCommandEncoder {
                         (near as f32).to_bits(),
                         ((far - near) as f32).to_bits(),
                     ],
+                    self.blend_color.map(f32::to_bits),
                     (&self.moved, &self.shadow_slots, &self.in_place, &self.pass),
                     state,
                 );
@@ -5908,6 +5915,7 @@ fn fill_push(
         [u64; 3],
     ),
     [alpha_test, viewports, near, span]: [u32; 4],
+    blend_color: [u32; 4],
     (moved, shadow_slots, in_place, pass): (&[Moved], &[(usize, u32)], &InPlace, &Pass),
     state: &RenderPipelineState,
 ) {
@@ -5997,6 +6005,11 @@ fn fill_push(
             }
             FieldValue::AlphaTestReference => {
                 bytes[at..at + 4].copy_from_slice(&alpha_test.to_le_bytes());
+            }
+            FieldValue::BlendColor => {
+                for (lane, bits) in blend_color.iter().enumerate() {
+                    bytes[at + 4 * lane..at + 4 * lane + 4].copy_from_slice(&bits.to_le_bytes());
+                }
             }
             // The pass's attachment's texture's second element, which the draw's attachment reads
             // checked (`attachment_reads`), or, where it reads the colour in place, bit 31.

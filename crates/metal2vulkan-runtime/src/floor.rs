@@ -802,9 +802,12 @@ pub(crate) const LOGIC_OPS: &[Feature] = &[feature!(core.logic_op => LogicOp)];
 
 /// The feature device creation enables where the device reports it, for a fragment function's
 /// second output for a colour attachment (`[[color(0), index(1)]]`) blended with its first, as
-/// Metal's dual-source blending does. On a device without it the translator refuses a pipeline
-/// whose blend reads the second source, and lowers in the fragment function the extended-range
-/// blends that would take it. No answer chooses a second form.
+/// Metal's dual-source blending does. A device without it chooses the second form: a pipeline whose
+/// blend reads the second source draws through the own inputs form of its pass, its fragment
+/// function reading the attachment in place and evaluating the blend itself, where the device
+/// enables [`RASTER_ORDER`] and has no attachment feedback loop (`LoweringInputs::dual_source_blends`,
+/// `lower::stage_io::dual_blend`); elsewhere the translator refuses the pipeline, and lowers in the
+/// fragment function the extended-range blends that would take the second source.
 pub(crate) const DUAL_SOURCE_BLENDS: &[Feature] =
     &[feature!(core.dual_src_blend => DualSrcBlend)];
 

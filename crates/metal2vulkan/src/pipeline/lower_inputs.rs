@@ -837,6 +837,125 @@ pub struct LoweringInputs {
     /// subpass `InputAttachment` descriptors.
     #[cfg_attr(feature = "serde", serde(default))]
     pub tile_image_attachments: bool,
+    /// The color attachments whose blend reads the fragment function's second output
+    /// (`[[color(n), index(1)]]`, Metal's `Source1*` factors) on a device without dual-source
+    /// blending (`dualSrcBlend`), by color index, each with Metal's blend
+    /// (`pipeline::color_writes::dual_source_blends`): the function reads the attachment's
+    /// destination texel through the color's input attachment (`input_attachments`, in place, under
+    /// `VK_EXT_rasterization_order_attachment_access`, so a read answers every earlier fragment of
+    /// the draw that covers the pixel), evaluates the blend's equation itself from its first and
+    /// second outputs, the destination and the encoder's blend color (`PushField::BlendColor`),
+    /// and writes the result as the attachment's first output, which the pipeline stores with
+    /// Vulkan's blend off and the descriptor's write mask. It declares no second output, so the
+    /// module needs neither `dualSrcBlend` nor an attachment below
+    /// `maxFragmentDualSrcAttachments`. `Device::compile_render_pipeline` sets it for a `Function`
+    /// fragment stage from the pipeline's color attachments, and link refuses a fragment compiled
+    /// under another map as `NeedsInput(ColorWrites)`. Empty for any other function, and on a
+    /// device that has dual-source blending.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub dual_source_blends: BTreeMap<u32, DualSourceBlend>,
+}
+
+/// The range the components of a blend's operands are clamped to before it is evaluated
+/// ([`DualSourceBlend::range`]), by the attachment's numeric format: Vulkan clamps the source,
+/// the second source, the destination and every blend factor to `[0, 1]` for an unsigned
+/// normalized or sRGB attachment and to `[-1, 1]` for a signed normalized one, and clamps nothing
+/// for a floating-point one.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BlendRange {
+    /// `[0, 1]`: an unsigned normalized or sRGB format.
+    Unit,
+    /// `[-1, 1]`: a signed normalized format.
+    Signed,
+    /// No clamp: a floating-point format.
+    Unbounded,
+}
+
+/// Metal's blend at a color attachment whose blend reads the second source and that the fragment
+/// function blends itself (`LoweringInputs::dual_source_blends`): its factors and operations, as
+/// the pipeline descriptor gives them with Metal's placeholders resolved, and the range its
+/// operands clamp to.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DualSourceBlend {
+    /// `sourceRGBBlendFactor`.
+    pub source_rgb: metal::BlendFactor,
+    /// `destinationRGBBlendFactor`.
+    pub destination_rgb: metal::BlendFactor,
+    /// `rgbBlendOperation`.
+    pub rgb_operation: metal::BlendOperation,
+    /// `sourceAlphaBlendFactor`.
+    pub source_alpha: metal::BlendFactor,
+    /// `destinationAlphaBlendFactor`.
+    pub destination_alpha: metal::BlendFactor,
+    /// `alphaBlendOperation`.
+    pub alpha_operation: metal::BlendOperation,
+    /// What the operands clamp to.
+    pub range: BlendRange,
+}
+
+impl DualSourceBlend {
+    /// The blend of color attachment `c`, its placeholders resolved
+    /// (`ColorAttachmentDescriptor::specialized`), with operands clamped to `range`.
+    pub fn of(
+        c: &crate::pipeline::ColorAttachmentDescriptor,
+        range: BlendRange,
+    ) -> DualSourceBlend {
+        let b = ExtendedUnormBlend::of(c);
+        DualSourceBlend {
+            source_rgb: b.source_rgb,
+            destination_rgb: b.destination_rgb,
+            rgb_operation: b.rgb_operation,
+            source_alpha: b.source_alpha,
+            destination_alpha: b.destination_alpha,
+            alpha_operation: b.alpha_operation,
+            range,
+        }
+    }
+
+    /// Whether a factor of this blend is one of Metal's `Source1*` factors, whatever the operation
+    /// that ignores it: the blend reads the second output, as `BlendState::reads_second_output`
+    /// answers of Vulkan's.
+    pub fn reads_second_source(&self) -> bool {
+        [
+            self.source_rgb,
+            self.destination_rgb,
+            self.source_alpha,
+            self.destination_alpha,
+        ]
+        .into_iter()
+        .any(is_second)
+    }
+
+    /// Whether a factor of this blend that its operation takes is the encoder's blend color or
+    /// its alpha (`PushField::BlendColor`).
+    pub fn reads_blend_color(&self) -> bool {
+        use metal::BlendFactor as F;
+        use metal::BlendOperation as O;
+        let weighs = |op| !matches!(op, O::Min | O::Max);
+        let constant = |f| {
+            matches!(
+                f,
+                F::BlendColor | F::OneMinusBlendColor | F::BlendAlpha | F::OneMinusBlendAlpha
+            )
+        };
+        (weighs(self.rgb_operation)
+            && (constant(self.source_rgb) || constant(self.destination_rgb)))
+            || (weighs(self.alpha_operation)
+                && (constant(self.source_alpha) || constant(self.destination_alpha)))
+    }
+}
+
+/// Whether `f` is one of Metal's `Source1*` factors, which read the second output.
+pub(crate) fn is_second(f: metal::BlendFactor) -> bool {
+    use metal::BlendFactor as F;
+    matches!(
+        f,
+        F::Source1Color | F::OneMinusSource1Color | F::Source1Alpha | F::OneMinusSource1Alpha
+    )
 }
 
 /// How a fragment function writes a color attachment of `BGR10_XR` or `BGRA10_XR`

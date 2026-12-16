@@ -152,6 +152,7 @@
 //! the function), and the interface variables and execution modes ([`declare`]).
 
 pub(crate) mod color_write;
+mod dual_blend;
 pub(crate) mod extended_color;
 mod extended_unorm_color;
 pub mod fetch;
@@ -436,6 +437,14 @@ pub struct StageIoPlan {
     /// fragment shader over ordered in-place input attachment reads
     /// (`extended_unorm_color::ShaderBlend`), leaving Vulkan's color-plane blend off.
     pub extended_unorm_shader_blends: BTreeMap<u32, extended_unorm_color::ShaderBlend>,
+    /// The attachments whose blend a fragment function evaluates itself for lack of dual-source
+    /// blending (`LoweringInputs::dual_source_blends`, `dual_blend`), each with Metal's blend: each
+    /// return blends the attachment's first output with its second and the destination, and
+    /// stores the result as the first output.
+    pub dual_blends: BTreeMap<u32, crate::pipeline::lower_inputs::DualSourceBlend>,
+    /// The second outputs of `dual_blends` the function writes, by color index: the returned
+    /// value's field and its form. Declared nowhere.
+    pub dual_seconds: BTreeMap<u32, (u32, crate::lower::arith::Form)>,
     /// The word attachments whose `float` or `half` output each return stores as the word Metal
     /// stores (`word_color::encode`), with each word's layout.
     pub words_written: BTreeMap<u32, crate::metal::format::WordAttachment>,
@@ -2436,7 +2445,10 @@ fn output_part(
             (None, None, Some(e)) => {
                 extended_unorm_color::encode(cx, fb, color, e, o.link.form, part)?
             }
-            (None, None, None) => color_write::round(cx, fb, color, o.link.form, part)?,
+            (None, None, None) => {
+                let part = dual_blend::blend(cx, fb, color, (x, returned), o.link.form, part)?;
+                color_write::round(cx, fb, color, o.link.form, part)?
+            }
         },
         None => part,
     };

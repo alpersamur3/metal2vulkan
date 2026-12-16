@@ -350,6 +350,18 @@ pub fn graphics_state(
     };
     let written = colors(false);
     let declared = colors(true);
+    // The blends the fragment function evaluates itself, for lack of dual-source blending
+    // (`LoweringInputs::dual_source_blends`): Vulkan's blend is off there. Alpha to one sets the
+    // fragment's alpha to one before the blend, which the function's own blend does not see.
+    let shader_duals =
+        color_writes::dual_source_blends(&r.color_attachments, r.alpha_to_coverage, p);
+    if r.alpha_to_one && !shader_duals.is_empty() {
+        return Err(Unsupported::needs(
+            Feature::DualSourceBlending,
+            Capability::Feature(VkFeature::DualSrcBlend),
+        )
+        .into());
+    }
     // A blend into a bfloat attachment is Metal's pipeline error, whatever the fragment function
     // writes there and whatever the mask: its pipeline validation asserts that the format is not
     // blendable (an Apple M3 Max under macOS 27.0.1, with and without the validation layer, with
@@ -544,7 +556,9 @@ pub fn graphics_state(
                     // alpha, the mask's alpha bit in red, and Metal's alpha blend in red.
                     let alpha_red = metal::format::alpha_in_red(a.pixel_format, p);
                     let rotated = metal::format::rotated_channels(a.pixel_format) || alpha_red;
-                    let blended = a.blending_enabled && !replaced && !unwritten_extended;
+                    let shader_dual = shader_duals.contains_key(&(index as u32));
+                    let blended =
+                        a.blending_enabled && !replaced && !unwritten_extended && !shader_dual;
                     // A blend into a two-plane YCbCr `_sRGB` twin a pass renders is not measured
                     // (`metal::format::ycbcr_renders`): whether Metal's tile blends the texels'
                     // linear values or their encoding.
@@ -583,6 +597,8 @@ pub fn graphics_state(
                     };
                     let blend = match (replaced || unwritten_extended, rotated) {
                         (true, _) => None,
+                        // The function blends it itself (`LoweringInputs::dual_source_blends`).
+                        _ if shader_dual => None,
                         (false, false) => blend_factors(a, p)?,
                         (false, true) if alpha_red => alpha_in_red_blend(a, p)?,
                         // A blend no Vulkan state on the rotated image gives, which the function
@@ -1271,6 +1287,15 @@ fn check_outputs(
         // write undefined values to the missing ones.
         if color_output_components(a.pixel_format).is_some_and(|n| o.ty.components < n) {
             return Err(invalid(attachment));
+        }
+    }
+    // A blend the function evaluates itself reads the second output it consumes (declared
+    // nowhere, `StageIo::dual_source_seconds`) as Metal's does: both outputs are needed.
+    second.extend(fs.io.dual_source_seconds.iter().copied());
+    for &a in color_writes::dual_source_blends(&r.color_attachments, r.alpha_to_coverage, p).keys()
+    {
+        if !second.contains(&a) || !written.contains(&a) {
+            return Err(invalid(a));
         }
     }
     let dual: Vec<u32> = states

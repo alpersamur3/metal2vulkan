@@ -57,7 +57,8 @@ use crate::pipeline::artifact::PrecisionNote;
 use crate::pipeline::descriptor::ColorAttachmentDescriptor;
 use crate::pipeline::graphics::ColorAttachmentState;
 use crate::pipeline::lower_inputs::{
-    ChannelWrite, ExtendedRangeColor, ExtendedUnormBlend, ExtendedUnormColor, FactorLane,
+    BlendRange, ChannelWrite, DualSourceBlend, ExtendedRangeColor, ExtendedUnormBlend,
+    ExtendedUnormColor, FactorLane,
 };
 use crate::pipeline::rotated_blend::{inexact, rotated_blend, RotatedBlend};
 use crate::pipeline::stage_io::IoRole;
@@ -325,6 +326,8 @@ pub(crate) fn check(
         && wanted_alpha_in_red(fragment, colors, p) == io.alpha_in_red_colors
         && wanted_rotated_factors(fragment, colors, p) == io.rotated_factors
         && wanted_rotated_blends(fragment, colors, p) == io.rotated_blends
+        && wanted_dual_source_blends(fragment, colors, alpha_to_coverage, p)
+            == io.dual_source_blends
         && io.texture_write_rounding.is_none_or(|m| m == rounding)
         && unattached
     {
@@ -790,6 +793,96 @@ pub(crate) fn wanted_rotated_blends(
         .collect();
     let mut out = rotated_blends(colors, p);
     out.retain(|a| written.contains(a));
+    out
+}
+
+/// The color attachments whose blend reads the fragment function's second output
+/// (`[[color(n), index(1)]]`, Metal's `Source1*` factors) on a device without dual-source
+/// blending, which the function blends itself (`LoweringInputs::dual_source_blends`), by color
+/// index. The method is exact where Vulkan's blend is: the function reads the attachment's
+/// destination texel through its input attachment (the render pass object of the own inputs form,
+/// where `VK_EXT_rasterization_order_attachment_access` orders each read after every earlier
+/// fragment of the draw that covers the pixel and its sample), evaluates Vulkan's blend equations
+/// of its blending chapter (the factors, the operations, and the clamp of every operand to the
+/// attachment's range), and stores the result with Vulkan's blend off, under the descriptor's
+/// write mask. An attachment is in the map where:
+///
+/// - the device has no `dualSrcBlend`, has the ordered color access, and lacks the attachment
+///   feedback loop (whose pass form reads attachments unordered, `fetch`), so the function has a
+///   set of ordered input attachments to read;
+/// - the pipeline blends there with a factor that is a `Source1*` factor;
+/// - the attachment is one of the pass's input attachments of a float class
+///   ([`input_attachments`]: below `IN_PLACE_COLORS`, no word, extended-range or YCbCr format),
+///   holds its own channels (not rotated, extended-range unorm, nor holding Metal's alpha in red),
+///   and has a format whose numeric
+///   class Vulkan clamps ([`blend_range`]);
+/// - alpha to coverage is not on at color 0, which would read the blended alpha where Metal's
+///   (and Vulkan's) reads the fragment's own.
+///
+/// An attachment past these keeps the refusal of a blend that reads a second source
+/// (`Unsupported{DualSourceBlending, Feature(DualSrcBlend)}`). Alpha to one is refused at link.
+pub(crate) fn dual_source_blends(
+    colors: &[Option<ColorAttachmentDescriptor>],
+    alpha_to_coverage: bool,
+    p: &DeviceProfile,
+) -> BTreeMap<u32, DualSourceBlend> {
+    use crate::device::VkFeature;
+    let f = p.fields();
+    let features = &f.enabled.features;
+    if f.fragment.dual_src_blend
+        || !features.contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
+        || features.contains(&VkFeature::AttachmentFeedbackLoopLayout)
+    {
+        return BTreeMap::new();
+    }
+    let inputs = input_attachments(colors, alpha_to_coverage, p);
+    colors
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let c = c.as_ref()?;
+            if !c.blending_enabled
+                || (alpha_to_coverage && i == 0)
+                || inputs.get(&(i as u32)) != Some(&crate::pipeline::sym::SampledType::Float)
+                || metal::format::rotated_channels(c.pixel_format)
+                || metal::format::alpha_in_red(c.pixel_format, p)
+                || metal::format::extended_unorm(c.pixel_format)
+            {
+                return None;
+            }
+            let b = DualSourceBlend::of(c, blend_range(c.pixel_format, p)?);
+            b.reads_second_source().then_some((i as u32, b))
+        })
+        .collect()
+}
+
+/// What Vulkan clamps a blend's operands to at an attachment of `pf` on `p`
+/// ([`BlendRange`]); `None` for a format that is no float class or no color attachment.
+fn blend_range(pf: metal::PixelFormat, p: &DeviceProfile) -> Option<BlendRange> {
+    use crate::device::FormatUsage;
+    use crate::vk::NumericFormat as N;
+    let usages = BTreeSet::from([FormatUsage::ColorAttachment]);
+    let format = metal::format::vk_format(pf, &usages, p).ok()?.format;
+    match format.block()?.color? {
+        N::Unorm | N::Srgb => Some(BlendRange::Unit),
+        N::Snorm => Some(BlendRange::Signed),
+        N::Sfloat | N::Ufloat => Some(BlendRange::Unbounded),
+        _ => None,
+    }
+}
+
+/// The attachments the fragment stage `fragment` blends itself in a render pipeline whose color
+/// attachments are `colors` on `p`: [`dual_source_blends`]'s, for the attachments it writes
+/// through a first (dual-source index 0) output.
+pub(crate) fn wanted_dual_source_blends(
+    fragment: &FunctionArtifact,
+    colors: &[Option<ColorAttachmentDescriptor>],
+    alpha_to_coverage: bool,
+    p: &DeviceProfile,
+) -> BTreeMap<u32, DualSourceBlend> {
+    let written: BTreeSet<u32> = written(fragment).collect();
+    let mut out = dual_source_blends(colors, alpha_to_coverage, p);
+    out.retain(|a, _| written.contains(a));
     out
 }
 

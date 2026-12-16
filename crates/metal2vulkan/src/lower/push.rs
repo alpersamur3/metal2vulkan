@@ -190,6 +190,8 @@ pub const fn shape(f: PushField) -> FieldShape {
         PushField::DepthRangeFold => FieldShape::UVec2,
         // The alpha test reference's code.
         PushField::AlphaTestReference => FieldShape::U32,
+        // The encoder's blend color, four `f32`s' bits.
+        PushField::BlendColor => FieldShape::UVec4Array(1),
         // Base vertex, base instance.
         PushField::BaseVertexInstance => FieldShape::UVec2,
         // The draw's vertices per primitive, and the stencil bit a draw keeps.

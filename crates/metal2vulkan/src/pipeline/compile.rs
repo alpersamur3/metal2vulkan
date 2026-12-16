@@ -2508,6 +2508,11 @@ pub(crate) fn fragment_inputs(
         crate::pipeline::color_writes::alpha_in_red_colors(d.color_attachments, p);
     out.rotated_factors = crate::pipeline::color_writes::rotated_factors(d.color_attachments, p);
     out.rotated_blends = crate::pipeline::color_writes::rotated_blends(d.color_attachments, p);
+    out.dual_source_blends = crate::pipeline::color_writes::dual_source_blends(
+        d.color_attachments,
+        d.alpha_to_coverage,
+        p,
+    );
     out.sample_mask = d.sample_mask;
     out.alpha_test = d.alpha_test;
     out.depth_compare_clamp_mask = d.depth_compare_clamp_mask;
@@ -3184,11 +3189,14 @@ fn lower_bounded<K>(
         unbound,
     );
     let mut requirements = module.requirements.clone();
-    if interface
-        .io
-        .color_writes
-        .values()
-        .any(|rules| rules[0] == Some(crate::pipeline::lower_inputs::ChannelWrite::OrderedAdd))
+    // A blend the function evaluates itself reads the destination in the order a fixed-function
+    // blend takes it (`lower::stage_io::dual_blend`), as the ordered add does.
+    if !plan.families.stage_io.dual_blends.is_empty()
+        || interface
+            .io
+            .color_writes
+            .values()
+            .any(|rules| rules[0] == Some(crate::pipeline::lower_inputs::ChannelWrite::OrderedAdd))
     {
         requirements
             .features

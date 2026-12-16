@@ -1610,6 +1610,9 @@ fn draws(
                 // The encoder's reference, which a fragment function under the private alpha test
                 // compares its color 0's alpha with.
                 PushField::AlphaTestReference => FieldValue::AlphaTestReference,
+                // The encoder's blend color, which a fragment function that evaluates its own
+                // blend reads (the fixed-function blend reads Vulkan's dynamic constants).
+                PushField::BlendColor if at == FRAGMENT => FieldValue::BlendColor,
                 // The element a fragment function reads a colour attachment through, which the
                 // draw pushes for the pass's attachment there.
                 PushField::FetchedColor { color, .. } if at == FRAGMENT => {

@@ -138,9 +138,9 @@ pub use link::{
     OCCUPANCY_UNIFORM_TEXEL_WORD_BASE, OCCUPANCY_WORDS, SECOND_PLANE_SET,
 };
 pub use lower_inputs::{
-    AliasView, AmplificationDraws, ChannelWrite, ExtendedRangeColor, ExtendedUnormBlend,
-    ExtendedUnormColor, FactorLane, KernelVariant, LoweringInputs, StorageImageChoice,
-    StorageImageClass, VertexFetch, VertexFetchProjection,
+    AliasView, AmplificationDraws, BlendRange, ChannelWrite, DualSourceBlend, ExtendedRangeColor,
+    ExtendedUnormBlend, ExtendedUnormColor, FactorLane, KernelVariant, LoweringInputs,
+    StorageImageChoice, StorageImageClass, VertexFetch, VertexFetchProjection,
 };
 pub use own::{
     own_draw, own_kernel, own_ycbcr_draw, ExecutionCounts, OwnDrawModules, OwnKernel, SampleAspect,

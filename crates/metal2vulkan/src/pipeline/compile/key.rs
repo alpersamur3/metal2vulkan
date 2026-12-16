@@ -265,6 +265,12 @@ pub fn function_key(
         h.bytes(b"rotated-blends")
             .bytes(format!("{:?}", inputs.rotated_blends).as_bytes());
     }
+    // Appended only when set, as `signed_color_attachments`: a fragment function of a pipeline
+    // that blends with no second source in the shader keeps its key.
+    if !inputs.dual_source_blends.is_empty() {
+        h.bytes(b"dual-source-blends")
+            .bytes(format!("{:?}", inputs.dual_source_blends).as_bytes());
+    }
     // Appended only when set.
     if inputs.viewport_index_varying {
         h.bytes(b"viewport-index-varying");

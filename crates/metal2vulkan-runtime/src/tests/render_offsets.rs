@@ -91,6 +91,7 @@ mod on_device {
                 (encoder.viewports[0].znear as f32).to_bits(),
                 ((encoder.viewports[0].zfar - encoder.viewports[0].znear) as f32).to_bits(),
             ],
+            encoder.blend_color.map(f32::to_bits),
             (
                 &encoder.moved,
                 &encoder.shadow_slots,

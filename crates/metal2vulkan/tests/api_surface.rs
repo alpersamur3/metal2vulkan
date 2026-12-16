@@ -410,7 +410,9 @@ surface! {
         struct PushConstantRange N;
         struct AliasView N;
         struct AmplificationDraws N;
+        enum BlendRange N;
         enum ChannelWrite N;
+        struct DualSourceBlend N;
         struct ExtendedRangeColor N;
         struct ExtendedUnormBlend N;
         struct ExtendedUnormColor N;

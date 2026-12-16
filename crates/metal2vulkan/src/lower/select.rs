@@ -1760,6 +1760,7 @@ fn identity_pushes(field: PushField, loc: PushLoc, views: bool) -> bool {
         | PushField::StageInStride(_)
         | PushField::VertexBufferStride(_)
         | PushField::AlphaTestReference
+        | PushField::BlendColor
         | PushField::FetchedColor { .. }
         | PushField::FetchedPlane { .. }
         | PushField::StencilBit

@@ -233,6 +233,19 @@ pub struct StageIo {
     /// another set than the pipeline's (`NeedsInput(ColorWrites)`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub rotated_blends: std::collections::BTreeSet<u32>,
+    /// The attachments whose blend the fragment function evaluates itself over an ordered in-place
+    /// read of the attachment, for lack of dual-source blending
+    /// (`LoweringInputs::dual_source_blends`), by color index: those of the attachments it writes
+    /// through a first output. Link gives each Vulkan's blend off and refuses a stage compiled
+    /// for another map than the pipeline's (`NeedsInput(ColorWrites)`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub dual_source_blends: BTreeMap<u32, crate::pipeline::lower_inputs::DualSourceBlend>,
+    /// The attachments of [`dual_source_blends`](Self::dual_source_blends) whose second output
+    /// (`[[color(n), index(1)]]`) the function writes: it is consumed by the function's own blend
+    /// and declared nowhere, so link counts it for Metal's rule that a blend reading the second
+    /// source needs both outputs.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub dual_source_seconds: std::collections::BTreeSet<u32>,
     /// The inputs the fragment function reads per primitive (`PerPrimitiveEXT`), sorted: those
     /// of the keys its mesh render pipeline's mesh function writes per primitive
     /// (`LoweringInputs::primitive_varyings`). Link refuses a fragment function whose list is not
