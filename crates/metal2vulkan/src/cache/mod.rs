@@ -60,7 +60,13 @@ mod tests;
 /// unchanged version, and its bless records the version. Independent of the crate's version and of
 /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
 /// history.
-pub const SEMANTICS_VERSION: u32 = 2436;
+///
+/// This line (the Vulkan 1.3 adapter on the base without the rt ports) keeps both versions in
+/// ranges of their own: its outputs and encodings differ from the main line's under the small
+/// numbers both would otherwise reach, and a cache must never answer one line with the other's
+/// entry. This one counts from 1,000,000 and [`ARTIFACT_FORMAT_VERSION`] from 10,000 (a test walks
+/// every earlier format version, so that offset is the smaller). A bump adds one, as ever.
+pub const SEMANTICS_VERSION: u32 = 1_002_436;
 
 /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
 /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
@@ -70,7 +76,7 @@ pub const SEMANTICS_VERSION: u32 = 2436;
 /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
 /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
 /// bumps it says what changed; this comment keeps no history.
-pub const ARTIFACT_FORMAT_VERSION: u32 = 630;
+pub const ARTIFACT_FORMAT_VERSION: u32 = 10_630;
 
 /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
 /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
