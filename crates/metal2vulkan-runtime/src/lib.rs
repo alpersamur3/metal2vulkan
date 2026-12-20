@@ -34,6 +34,7 @@ mod event;
 mod export;
 mod extension;
 mod fault;
+mod fetch_diag;
 mod fence;
 mod fill;
 pub mod floor;
@@ -98,6 +99,7 @@ pub use error::{
     TwoPlaneGap, WorkGroupLimit, YCbCrPlanesGap,
 };
 pub use event::{Event, SharedEvent};
+pub use fetch_diag::take_fetch_refusal;
 pub use export::{Export, ExportHandle};
 pub use extension::{ConsumerFeature, DeviceExtension};
 pub use fault::{

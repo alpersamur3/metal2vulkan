@@ -4087,9 +4087,7 @@ impl RenderCommandEncoder {
         // inputs form binds no set 3, its pipeline reading every attachment by the copy form.
         let own_inputs = self.own_inputs();
         if !own_inputs && draws.needs_own_inputs {
-            return Err(Error::Unsupported(Gap::Draw {
-                kind: DrawKind::FetchedAttachment,
-            }));
+            return Err(self.fetch_refused(draws, &[("own", false)], None));
         }
         let pipeline = compiled.pipeline(topology, self.raster, words, own_inputs)?;
         let discards = compiled.discards();
@@ -4772,9 +4770,7 @@ impl RenderCommandEncoder {
                 .is_some_and(|t| t.held_as_words())
         });
         if !self.own_inputs() && draws.needs_own_inputs {
-            return Err(Error::Unsupported(Gap::Draw {
-                kind: DrawKind::FetchedAttachment,
-            }));
+            return Err(self.fetch_refused(draws, &[("own", false)], None));
         }
         let pipeline = compiled.pipeline(topology, self.raster, words, self.own_inputs())?;
         let shapes = indirect.shapes(
@@ -4945,17 +4941,15 @@ impl RenderCommandEncoder {
         // (`Pass::planes`) shares its texture's hazard id and not the image the read reaches, its
         // colour plane's.
         for &color in &draws.fetched {
-            let fetched = || {
-                Err(Error::Unsupported(Gap::Draw {
-                    kind: DrawKind::FetchedAttachment,
-                }))
+            let fetched = |passed: &[(&'static str, bool)]| {
+                Err(self.fetch_refused(draws, passed, Some(color)))
             };
             if !self.own_inputs() && draws.needs_own_inputs {
-                return fetched();
+                return fetched(&[("own", false)]);
             }
             let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref)
             else {
-                return fetched();
+                return fetched(&[("nocolor", false)]);
             };
             // Without the loop, a colour the pass renders as its own input attachment, which the
             // function reads through that input where its word says so, is read in place: where
@@ -5009,7 +5003,19 @@ impl RenderCommandEncoder {
                     .count()
                     == 1 + planes;
             if !readable {
-                return fetched();
+                // The same predicates one by one, for the refusal's line alone.
+                let sharing = (self.pass.targets())
+                    .filter(|t| t.texture.hazard_id() == hazard)
+                    .count();
+                return fetched(&[
+                    ("shape", shaped),
+                    ("standin", target.stand_in.is_none()),
+                    ("ycbcr", target.ycbcr.is_none()),
+                    ("attread", texture.attachment_reads()),
+                    ("base", texture.base() == [a.level, a.layer]),
+                    ("noindex", texture.second_resource_id().index != 0),
+                    ("shared", sharing == 1 + planes),
+                ]);
             }
             // Its alpha plane, read through its set-2 element, which holds the plane at home in
             // the feedback layout, the layout the pass renders it in: where the device's image
@@ -5018,7 +5024,10 @@ impl RenderCommandEncoder {
                 let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
                 let plane = (self.pass.planes.iter()).find(|p| p.texture.hazard_id() == hazard);
                 if !texture.looped() || plane.is_none_or(|p| p.layout != looped) {
-                    return fetched();
+                    return fetched(&[
+                        ("plane_loop", texture.looped()),
+                        ("plane_layout", plane.is_some_and(|p| p.layout == looped)),
+                    ]);
                 }
             }
             if !texture.looped() {
@@ -5046,6 +5055,92 @@ impl RenderCommandEncoder {
             }
         }
         Ok(found)
+    }
+
+    /// The error of a draw refused as [`DrawKind::FetchedAttachment`], with its diagnostic line
+    /// left for [`take_fetch_refusal`](crate::take_fetch_refusal) (`crate::fetch_diag`): `passed`
+    /// names the predicates the refusal looked at, `false` for each that failed; `color` the
+    /// attachment it refused, else the colours the function reads (the first two). The line is
+    /// made only where it is kept, and nothing of the draw depends on it.
+    fn fetch_refused(
+        &self,
+        draws: &Draws,
+        passed: &[(&'static str, bool)],
+        color: Option<u32>,
+    ) -> Error {
+        crate::fetch_diag::note(|| {
+            let failed: Vec<&str> = (passed.iter())
+                .filter(|(_, ok)| !ok)
+                .map(|(name, _)| *name)
+                .collect();
+            let mut line = format!(
+                "fail={} o{}n{} nc{} np{}",
+                failed.join(","),
+                u8::from(self.own_inputs()),
+                u8::from(draws.needs_own_inputs),
+                self.pass.colors.iter().flatten().count(),
+                self.pass.planes.len(),
+            );
+            let colors: Vec<u32> = match color {
+                Some(color) => vec![color],
+                None => draws.fetched.iter().copied().take(2).collect(),
+            };
+            for color in colors {
+                line += &self.fetch_facts(draws, color);
+            }
+            line
+        });
+        Error::Unsupported(Gap::Draw {
+            kind: DrawKind::FetchedAttachment,
+        })
+    }
+
+    /// What the line of a refused fetch says of colour `color`: its texture (format, type,
+    /// samples `s`, levels `m`, array length `a`, usage `u` in hex), the level `lv`, layer and
+    /// layers `lyNxM` the pass renders and the texture's own first level and layer `bs`, and the
+    /// flags the predicates read: a drawable's
+    /// texture (`drw`), a stand-in (`so`), a YCbCr target (`yc`), the targets of the pass over its
+    /// image (`sh`, planes included), whether a draw may read it through its texture (`ar`),
+    /// through the feedback loop (`lp`), its second element (`e2`), a function that fetches it as
+    /// an array (`fa`) or its alpha plane (`pl`).
+    fn fetch_facts(&self, draws: &Draws, color: u32) -> String {
+        let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref) else {
+            return format!(" c{color} none");
+        };
+        let (texture, a) = (&target.texture, &target.attachment);
+        let d = texture.descriptor();
+        let hazard = texture.hazard_id();
+        let sharing = (self.pass.targets())
+            .filter(|t| t.texture.hazard_id() == hazard)
+            .count();
+        let planes = (self.pass.planes.iter())
+            .filter(|p| p.texture.hazard_id() == hazard)
+            .count();
+        format!(
+            " c{color} {:?} {:?} s{} m{} a{} u{:x} lv{} ly{}x{} bs{},{} \
+             drw{} so{} yc{} sh{}+{} ar{} lp{} e2:{} fa{} pl{}",
+            d.pixel_format,
+            d.texture_type,
+            d.sample_count,
+            d.mipmap_level_count,
+            d.array_length,
+            d.usage.as_raw(),
+            a.level,
+            a.layer,
+            a.layers,
+            texture.base()[0],
+            texture.base()[1],
+            u8::from(texture.is_drawable()),
+            u8::from(target.stand_in.is_some()),
+            u8::from(target.ycbcr.is_some()),
+            sharing - planes,
+            planes,
+            u8::from(texture.attachment_reads()),
+            u8::from(texture.looped()),
+            u8::from(texture.second_resource_id().index != 0),
+            u8::from(draws.arrays & 1 << color != 0),
+            u8::from(draws.planes_fetched.binary_search(&color).is_ok()),
+        )
     }
 
     /// The colour of the pass a texture slot of `draws` reads in place, on a device without the

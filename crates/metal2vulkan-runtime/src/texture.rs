@@ -7056,6 +7056,12 @@ pub(crate) trait TextureObject {
         })
     }
 
+    /// Whether it is over a drawable's image ([`Device::new_drawable_texture`]). For a refused
+    /// draw's diagnostic line (`crate::fetch_diag`).
+    fn is_drawable(&self) -> bool {
+        (self.object().image_of()).is_some_and(|image| image.drawable.is_some())
+    }
+
     /// Whether a draw reads an attachment of its own pass through it in the feedback layout
     /// ([`Image`]'s `looped`), where its image has the feedback usage; else through its view of
     /// the image's shadow.

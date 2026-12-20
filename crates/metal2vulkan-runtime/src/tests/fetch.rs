@@ -660,6 +660,23 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
                 let two = array(2);
                 let (drew, _) = pass_at((name, &device, &queue), &state, (&two, place), clear, 1);
                 assert!(refused(&drew), "{name}: {what}: {drew:?}");
+                // The refusal's diagnostic line (`crate::fetch_diag`) names the predicate that
+                // refused and the attachment's facts.
+                let line = crate::take_fetch_refusal()
+                    .unwrap_or_else(|| panic!("{name}: {what}: no diagnostic line"));
+                let predicate = if place[0] == 1 { "base" } else { "shape" };
+                let failed = line.split(" o").next().unwrap_or_default();
+                assert!(
+                    failed.starts_with("FA#") && failed.contains(predicate),
+                    "{name}: {what}: {line}"
+                );
+                assert!(
+                    line.contains(" c0 RGBA32Uint Type2DArray s1 ")
+                        && line.contains(" a2 ")
+                        && line.contains(" fa1 "),
+                    "{name}: {what}: {line}"
+                );
+                println!("fetch-array: {name}: {what}: {line}");
             }
             println!(
                 "fetch-array: {name}: {draws} fetching draws into a one-slice array exact through \
