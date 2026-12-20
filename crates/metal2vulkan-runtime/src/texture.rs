@@ -2205,6 +2205,9 @@ impl Device {
         if let Source::Over(..) = source {
             plan = over_plan(self.core(), &d, usage, &shape, plan)?;
         }
+        if let Source::Over(.., Unplaced::CopyAlpha) = source {
+            plan.alpha_plane_home();
+        }
         let index = match reach {
             Reach::Index(index) if reached(d.pixel_format, usage) != index.is_some() => {
                 return Err(Error::Refused(Refusal::TextureIndex { index }));
@@ -3044,6 +3047,26 @@ impl Plan {
         self.usage == plain.usage | vk::ImageUsageFlags::STORAGE
             && (self.resolves, self.attachment_reads, self.cube)
                 == (plain.resolves, plain.attachment_reads, plain.cube)
+    }
+
+    /// The home of the image of an alpha plane a pass renders and a draw fetches
+    /// (`PushField::FetchedPlane`) beside its texture's colour, a texture of its own over a
+    /// surface's second plane, as an own image's second plane has it ([`Plan::second_plane`]): the
+    /// attachment feedback layout, where the image took the feedback usage with the attachment and
+    /// sampled ones (`attachment_reads`) and is not extended. The pass then renders it in that
+    /// layout (`Target::layout` is its home) and its set-2 element names it, so a draw that fetches
+    /// the plane reads it with no move.
+    fn alpha_plane_home(&mut self) {
+        let loop_usage = vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT
+            | vk::ImageUsageFlags::COLOR_ATTACHMENT
+            | vk::ImageUsageFlags::SAMPLED;
+        if self.attachment_reads
+            && !self.extended
+            && self.aspects == vk::ImageAspectFlags::COLOR
+            && self.usage.contains(loop_usage)
+        {
+            self.home = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+        }
     }
 
     /// The image's home layout: the general one where it is extended (`extended`).
@@ -4882,6 +4905,10 @@ enum Unplaced {
     Copy,
     /// It refuses ([`Refusal::TextureNotInPlace`]): [`Buffer::new_texture_in_place`].
     Refuse,
+    /// As `Copy`, for the alpha plane of a surface's texture of a format with a second plane of
+    /// its own ([`Buffer::over_two_planes`]): where its image of its own takes the feedback usage
+    /// it is at home in the feedback layout ([`Plan::alpha_plane_home`]).
+    CopyAlpha,
 }
 
 /// Where [`make`] binds the image.
@@ -8764,7 +8791,8 @@ impl Buffer {
             swizzle: TextureSwizzleChannels::DEFAULT,
             ..*d
         };
-        let alpha = self.texture_over(&alpha, Reach::Views, planes[1], Unplaced::Copy, None)?;
+        let alpha =
+            self.texture_over(&alpha, Reach::Views, planes[1], Unplaced::CopyAlpha, None)?;
         let image = alpha.inner.imaged();
         let mapped = plan.second_of(d).and_then(|second| second.sampled);
         let element = match (mapped, image.sampled) {

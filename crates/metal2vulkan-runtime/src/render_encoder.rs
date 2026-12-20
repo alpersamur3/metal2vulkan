@@ -46,7 +46,12 @@
 //! device (`crate::texture`'s `Plan::plane_loop`), and its pass renders it there, so a draw whose
 //! `[[color(n)]]` read takes the attachment's alpha (`PushField::FetchedPlane`) reads the plane
 //! through its set-2 element with no move; the global barriers that order the colour plane's reads
-//! order the plane's too.
+//! order the plane's too. The alpha plane of a texture over a surface's second plane is a texture
+//! of its own (`TextureInner::alpha_plane`): its image is at home in that layout where it took the
+//! feedback usage and does not lie in place (`Plan::alpha_plane_home`), and where it lies in place
+//! (at home in the general layout) the pass moves it to the feedback layout with the colour words,
+//! at the first draw that fetches it, and back at its end. Otherwise such a draw is refused
+//! (`plane_layout`).
 //!
 //! What such a draw reads that an earlier draw of the pass rendered, Metal orders by a memory
 //! barrier between the two. A memory barrier after draws that wrote no memory, where the pass
@@ -2916,6 +2921,12 @@ impl RenderCommandEncoder {
                 t.layout = looped;
             }
         }
+        // An alpha plane a draw fetches, which its image's move names.
+        for t in &mut self.pass.planes {
+            if (moves.iter()).any(|m| m.moved.image == t.attachment.image) {
+                t.layout = looped;
+            }
+        }
         // A read declaration that covers an attachment now held out of its home layout.
         let held = (self.pass.held()).any(|attachment| self.declared.reads(attachment));
         self.declared.held |= held;
@@ -5017,17 +5028,53 @@ impl RenderCommandEncoder {
                     ("shared", sharing == 1 + planes),
                 ]);
             }
-            // Its alpha plane, read through its set-2 element, which holds the plane at home in
-            // the feedback layout, the layout the pass renders it in: where the device's image
-            // format query made the plane so (`Plan::plane_loop`).
+            // Its alpha plane, read through its set-2 element, in the feedback layout, the layout
+            // the pass renders it in where the plane's image is at home there (the plane of the
+            // texture's own image, `Plan::plane_loop`; the texture of its own over a surface's
+            // second plane where it is not in place, `Plan::alpha_plane_home`), else the pass
+            // moves the plane's image there with the colour's, for the plane of a surface in place
+            // (at home in the general layout), which took the feedback usage too.
+            let mut plane_move = None;
             if draws.planes_fetched.binary_search(&color).is_ok() {
                 let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
-                let plane = (self.pass.planes.iter()).find(|p| p.texture.hazard_id() == hazard);
-                if !texture.looped() || plane.is_none_or(|p| p.layout != looped) {
+                // The plane of a texture over a surface's second plane is a texture of its own
+                // (`TextureInner::alpha_plane`), with a hazard id of its own where it does not
+                // lie in place with its colour words.
+                let alpha = TextureObject::object(texture)
+                    .alpha_plane()
+                    .map(|a| a.hazard_id());
+                let plane = (self.pass.planes.iter()).find(|p| {
+                    p.texture.hazard_id() == hazard || Some(p.texture.hazard_id()) == alpha
+                });
+                let at_home = plane.is_some_and(|p| p.layout == looped);
+                let movable = plane.is_some_and(|p| {
+                    p.layout != looped
+                        && p.texture.looped()
+                        && p.stand_in.is_none()
+                });
+                if !texture.looped() || !(at_home || movable) {
                     return fetched(&[
                         ("plane_loop", texture.looped()),
-                        ("plane_layout", plane.is_some_and(|p| p.layout == looped)),
+                        ("plane_found", plane.is_some()),
+                        ("plane_layout", at_home || movable),
                     ]);
+                }
+                if let Some(p) = plane.filter(|p| p.layout != looped) {
+                    let image = p.attachment.image;
+                    let moved = (self.moved.iter()).any(|m| m.image == image)
+                        || (found.moves.iter()).any(|m| m.moved.image == image);
+                    if !moved {
+                        plane_move = Some(Move {
+                            moved: Moved {
+                                hazard: p.texture.hazard_id(),
+                                image,
+                                whole: p.texture.whole(),
+                                home: p.attachment.home,
+                            },
+                            rendered: p.range(),
+                            from: p.layout,
+                        });
+                    }
                 }
             }
             if !texture.looped() {
@@ -5053,6 +5100,8 @@ impl RenderCommandEncoder {
                     from: target.layout,
                 });
             }
+            // After the colour's, whose hazard id the plane's may be.
+            found.moves.extend(plane_move);
         }
         Ok(found)
     }

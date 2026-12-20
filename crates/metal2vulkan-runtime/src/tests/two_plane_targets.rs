@@ -94,6 +94,23 @@ mod on_device {
         codes([value(0), value(1), value(2), alpha])
     }
 
+    /// Metal's blend under destination-atop (source factor `1 - destination alpha`, destination
+    /// factor source alpha, colour and alpha alike) of the output `s` over the destination codes
+    /// `d` and alpha byte `da`, clamped as [`over`] clamps it: it reads the destination's alpha,
+    /// which a device without Vulkan's blend for the format fetches from the alpha plane.
+    fn atop(s: [f32; 4], (d, da): ([u32; 3], u32)) -> ([u32; 3], u32) {
+        let low = (-384.0f64 / 510.0) as f32;
+        let high = (638.0f64 / 510.0) as f32;
+        let a = through_half(s[3]).clamp(0.0, 1.0);
+        let dst_alpha = da as f32 / 255.0;
+        let value = |c: usize| {
+            let v = through_half(s[c]).clamp(low, high);
+            let dv = (d[c] as f32 - 384.0) / 510.0;
+            v * (1.0 - dst_alpha) + a * dv
+        };
+        codes([value(0), value(1), value(2), a * (1.0 - dst_alpha) + a * dst_alpha])
+    }
+
     /// Whether `got` is within one code of `want` in each channel.
     fn near((got, ga): ([u32; 3], u32), (want, wa): ([u32; 3], u32)) -> bool {
         (got.iter().zip(want)).all(|(&g, w)| g.abs_diff(w) <= 1) && ga.abs_diff(wa) <= 1
@@ -813,6 +830,173 @@ mod on_device {
                  {copied} copies counted",
                 answers[0], answers[1]
             );
+        });
+    }
+
+    /// A draw under destination-atop, which reads the destination's alpha, into a surface's
+    /// two-plane texture, its planes in place together (the colour words and the alpha plane's
+    /// image both the buffer's, one hazard id; where the device answers so) or its alpha plane
+    /// not in place (its bytes are off its linear image's memory alignment, so the counted copy
+    /// makes it, a texture of its own with a hazard id of its own), and into a target of the
+    /// format whose alpha plane is its image's second plane, in one pass: on a device with the
+    /// attachment feedback loop each fetches its colour words and its alpha plane through the
+    /// pushed elements (`PushField::FetchedPlane`) and both hold Metal's blend. The surface
+    /// texture's alpha plane is at home in the feedback layout where its image took the feedback
+    /// usage (`Plan::alpha_plane_home`), and in place the pass moves it there with the colour
+    /// words; where its image did not take the usage, the draw is `DrawKind::FetchedAttachment`.
+    #[test]
+    fn every_device_fetches_the_alpha_plane_of_a_surface_s_two_plane_texture() {
+        use metal2vulkan::metal::format::{YCbCrMatrix, YCbCrRange};
+        let Some(groups) = library(&engine_dir().join("color_groups.ll")) else {
+            return;
+        };
+        let Some(reads) = library(&engine_dir().join("fpv_swizzled_reads.ll")) else {
+            return;
+        };
+        let function = |name| {
+            StageSource::Function(FunctionDescriptor::new(
+                groups.function(name).expect("the function"),
+            ))
+        };
+        let atop_attachment = || {
+            let mut a = ColorAttachmentDescriptor::new(TWO);
+            a.blending_enabled = true;
+            a.source_rgb_blend_factor = BlendFactor::OneMinusDestinationAlpha;
+            a.source_alpha_blend_factor = BlendFactor::OneMinusDestinationAlpha;
+            a.destination_rgb_blend_factor = BlendFactor::SourceAlpha;
+            a.destination_alpha_blend_factor = BlendFactor::SourceAlpha;
+            a
+        };
+        let mut d = RenderPipelineDescriptor::new(function("cg_cover"));
+        d.fragment = Some(function("cg_five"));
+        d.color_attachments[0] = Some(atop_attachment());
+        d.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA32Float));
+        d.color_attachments[2] = Some(atop_attachment());
+        let cleared = codes(CLEAR.map(|v| through_half(v as f32)));
+        each_device("two-plane surface fetched", |name, _, device| {
+            let _textures = (device.grant_indices(IndexClass::Texture, 1, 2))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            // The planes as the device lays them (in place together where it answers both so),
+            // then the alpha plane off its memory alignment, which makes it a copy.
+            for skewed in [false, true] {
+                let state = state(name, &device, &d);
+                let align = |format| {
+                    (device.minimum_linear_texture_alignment(format))
+                        .unwrap_or_else(|e| panic!("{name}: {format:?}: {e}"))
+                };
+                let rows = [
+                    u64::from(4 * SIDE).next_multiple_of(align(TWO)),
+                    u64::from(SIDE).next_multiple_of(align(PixelFormat::R8Unorm)),
+                ];
+                let mut alpha =
+                    TextureDescriptor::new(TextureType::Type2D, PixelFormat::R8Unorm, SIDE, SIDE);
+                alpha.usage = TARGET;
+                let memory = device.linear_memory_alignment(&alpha).unwrap_or(4096);
+                let colour_end = rows[0] * u64::from(SIDE - 1) + u64::from(4 * SIDE);
+                let skew = u64::from(skewed && memory > 1);
+                let at = [0, colour_end.next_multiple_of(memory) + skew];
+                let buffer = surface(name, &device, at[1] + rows[1] * u64::from(SIDE));
+                let texels: Vec<(u32, u8)> = (0..SIDE)
+                    .flat_map(|y| (0..SIDE).map(move |x| surface_texel(x, y)))
+                    .collect();
+                let base = buffer.contents().expect("a Shared buffer").as_ptr();
+                for (i, &(word, byte)) in texels.iter().enumerate() {
+                    let (x, y) = (i as u64 % u64::from(SIDE), i as u64 / u64::from(SIDE));
+                    let colour = (at[0] + y * rows[0] + 4 * x) as usize;
+                    let alpha_at = (at[1] + y * rows[1] + x) as usize;
+                    // SAFETY: the buffer is Shared and mapped and holds both planes, and no command
+                    // reaches it yet.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            word.to_le_bytes().as_ptr(),
+                            base.add(colour),
+                            4,
+                        );
+                        *base.add(alpha_at) = byte;
+                    }
+                }
+                let mut two = TextureDescriptor::new(TextureType::Type2D, TWO, SIDE, SIDE);
+                two.usage = TARGET;
+                let answers = [
+                    buffer.texture_copy_cause(&two, at[0], rows[0]),
+                    buffer.texture_copy_cause(&alpha, at[1], rows[1]),
+                ]
+                .map(|answer| answer.unwrap_or_else(|e| panic!("{name}: the answer: {e}")));
+                let planes = [(at[0], rows[0]), (at[1], rows[1])];
+                let conversion = (YCbCrRange::Full, YCbCrMatrix::Bt601);
+                let surfaced = (buffer.new_ycbcr_texture(&two, Some(1), planes, conversion))
+                    .unwrap_or_else(|e| panic!("{name}: a surface's two-plane texture: {e}"));
+                let other = target(&device, 2);
+                let source = texture(
+                    &device,
+                    PixelFormat::RGBA32Float,
+                    TextureUsage::RENDER_TARGET,
+                );
+                let colors = [Some(&surfaced), Some(&source), Some(&other)];
+                let queue = device.new_command_queue(4).expect("a command buffer queue");
+                let command_buffer = queue.command_buffer().expect("a command buffer");
+                let encoder = (command_buffer.render_command_encoder(&pass(&colors, Some(CLEAR))))
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                encoder.end_encoding();
+                run(name, &command_buffer);
+                let command_buffer = queue.command_buffer().expect("a command buffer");
+                let mut encoder = (command_buffer.render_command_encoder(&pass(&colors, None)))
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let draw = |r: Result<(), crate::Error>| {
+                    r.unwrap_or_else(|e| {
+                        panic!(
+                            "{name}: destination-atop into a surface's two-plane texture, answers \
+                             {answers:?}, feedback loop {}: {e}; {:?}",
+                            device.core().feedback_loop,
+                            crate::take_fetch_refusal()
+                        )
+                    })
+                };
+                draw(encoder.set_render_pipeline_state(&state));
+                draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+                encoder.end_encoding();
+                run(name, &command_buffer);
+                // Colour 1 is `tint.yzwx`, as the function wrote it, colour 0 `tint`, colour 2
+                // `tint.zwxy`.
+                let tints: Vec<[f32; 4]> = (read(&source, 16).as_chunks::<16>().0.iter())
+                    .map(|t| {
+                        let f = |c: usize| {
+                            f32::from_le_bytes(t[4 * c..4 * c + 4].try_into().unwrap())
+                        };
+                        [f(3), f(0), f(1), f(2)]
+                    })
+                    .collect();
+                let (words, bytes) = surface_planes(&buffer, at, rows);
+                for (i, t) in tints.iter().enumerate() {
+                    let (color, top) = word(&words, i);
+                    assert_eq!(top, 0, "{name}: texel {i}: the surface's top bits");
+                    let got = (color, u32::from(bytes[i]));
+                    let want = atop(*t, cleared);
+                    assert!(
+                        near(got, want),
+                        "{name}: texel {i}: {got:?} in the surface, Metal's {want:?}, of {t:?}"
+                    );
+                }
+                let words = read(&other, 4);
+                let plane = plane_bytes(name, &device, &reads, &other);
+                for (i, t) in tints.iter().enumerate() {
+                    let s = [t[2], t[3], t[0], t[1]];
+                    let (color, top) = word(&words, i);
+                    assert_eq!(top, 0, "{name}: texel {i}: the target's top bits");
+                    let got = (color, u32::from(plane[i]));
+                    let want = atop(s, cleared);
+                    assert!(
+                        near(got, want),
+                        "{name}: texel {i}: {got:?} in the target, Metal's {want:?}, of {s:?}"
+                    );
+                }
+                drop((state, command_buffer, queue, surfaced));
+                println!(
+                    "{name}: destination-atop into a surface's two-plane texture and a target \
+                     (answers {answers:?}, feedback loop {})",
+                    device.core().feedback_loop
+                );
+            }
         });
     }
 }
