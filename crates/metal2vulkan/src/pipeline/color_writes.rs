@@ -314,8 +314,15 @@ pub(crate) fn check(
         return Ok(());
     };
     let io = &fragment.interface.io;
+    // A color past the dual-source limit (`compile::dual_overflow_colors`) is attached and stored
+    // nowhere, beside a second output the function writes.
+    let dual = io
+        .outputs
+        .iter()
+        .any(|o| matches!(o.role, crate::pipeline::stage_io::IoRole::Color { index: 1, .. }));
     let unattached = io.unattached_colors.iter().all(|&c| {
-        colors.get(c as usize).copied().flatten().is_none() && !(alpha_to_coverage && c == 0)
+        (dual || colors.get(c as usize).copied().flatten().is_none())
+            && !(alpha_to_coverage && c == 0)
     });
     if writes_hold(fragment, colors, (alpha_to_coverage, rounding), p)
         && wanted_extended_range(fragment, colors, rounding) == io.extended_range_colors

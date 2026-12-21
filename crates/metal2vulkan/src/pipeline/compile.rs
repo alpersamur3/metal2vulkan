@@ -2493,11 +2493,13 @@ pub(crate) fn unattached_colors_written(
     spec: &air::Entry,
     colors: &[Option<ColorAttachmentDescriptor>],
     alpha_to_coverage: bool,
+    max_dual: u32,
 ) -> BTreeSet<u32> {
     if !matches!(spec.ep.stage, AbiStage::Fragment { .. }) {
         return BTreeSet::new();
     }
-    spec.ep
+    let mut out: BTreeSet<u32> = spec
+        .ep
         .outputs
         .iter()
         .filter_map(|o| match o.role {
@@ -2509,7 +2511,42 @@ pub(crate) fn unattached_colors_written(
         })
         .filter(|&a| !(alpha_to_coverage && a == 0))
         .filter(|&a| colors.get(a as usize).copied().flatten().is_none())
-        .collect()
+        .collect();
+    out.extend(dual_overflow_colors(spec, max_dual));
+    out
+}
+
+/// The colors a fragment entry that writes a dual-source second output also writes beyond what
+/// the device's `maxFragmentDualSrcAttachments` allows (VUID-RuntimeSpirv-Fragment-06427): the
+/// writes of every color past that many, those with a second output kept first, then the lowest
+/// colors, are stored nowhere (as an unattached color's, with the mask of an unwritten
+/// attachment), where Metal has no such limit. Empty without a second output.
+pub(crate) fn dual_overflow_colors(spec: &air::Entry, max_dual: u32) -> BTreeSet<u32> {
+    if !matches!(spec.ep.stage, AbiStage::Fragment { .. }) {
+        return BTreeSet::new();
+    }
+    let mut written = BTreeSet::new();
+    let mut dual = BTreeSet::new();
+    for o in &spec.ep.outputs {
+        if let OutputRole::RenderTarget {
+            attachment: AbiInt::Const(a),
+            index,
+            ..
+        } = o.role
+        {
+            written.insert(a);
+            if index == 1 {
+                dual.insert(a);
+            }
+        }
+    }
+    if dual.is_empty() || written.len() as u64 <= u64::from(max_dual) {
+        return BTreeSet::new();
+    }
+    let mut keep: Vec<u32> = dual.iter().copied().collect();
+    keep.extend(written.iter().copied().filter(|a| !dual.contains(a)));
+    keep.truncate(max_dual as usize);
+    written.into_iter().filter(|a| !keep.contains(a)).collect()
 }
 
 /// The colors the specialized fragment entry `spec` reads through a `[[color(n)]]` input of a
@@ -2722,7 +2759,12 @@ fn lower_inputs(
             out.signed_color_attachments = signed_colors_written(spec, d.color_attachments);
             (out.signed_color_attachments).extend(signed_colors_fetched(spec, d.color_attachments));
             out.unattached_colors =
-                unattached_colors_written(spec, d.color_attachments, d.alpha_to_coverage);
+                unattached_colors_written(
+                    spec,
+                    d.color_attachments,
+                    d.alpha_to_coverage,
+                    p.fields().limits.max_fragment_dual_src_attachments,
+                );
             out.unattached_reads = unattached_colors_read(spec, d.color_attachments);
             let read = raw_indices_read(spec);
             out.viewport_index_varying = written.viewport && read.viewport;
