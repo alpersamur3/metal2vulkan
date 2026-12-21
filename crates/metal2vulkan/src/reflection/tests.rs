@@ -432,10 +432,10 @@ fn a_metallib_function_answers_with_its_reflection_tag_only() {
     assert_eq!(reflect(&untagged, "reflection_visible"), None);
 }
 
-/// An argument of a type the MSL type grammar does not cover is refused, naming the type, never
-/// guessed.
+/// An argument of a type the MSL type grammar does not cover answers as a struct without
+/// members, never a guessed layout.
 #[test]
-fn an_unknown_type_is_refused() {
+fn an_unknown_type_answers_as_a_memberless_struct() {
     let path = fixtures_dir().join("reflection/stage_in.ll");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     let from = r#"!"air.arg_type_name", !"float4", !"air.arg_name", !"out""#;
@@ -454,10 +454,12 @@ fn an_unknown_type_is_refused() {
     };
     let lib = Library::from_air(&bc).expect("library");
     let f = lib.function("reflection_stage_in").expect("function");
+    // A type the grammar does not name answers as a struct without members (kit 35): the
+    // argument's bytes are the function's own, which no member describes.
     match f.reflection(&Budget::standard()) {
-        Err(Error::Unsupported(u)) => {
-            assert_eq!(u.feature, Feature::Reflection);
-            assert_eq!(u.symbol, Some(DiagName::new("quaternion")));
+        Ok(Some(r)) => {
+            let out = r.bindings().iter().find(|b| b.name() == "out").expect("out");
+            assert!(format!("{out:?}").contains("data_type: Struct"), "{out:?}");
         }
         other => panic!("{other:?}"),
     }

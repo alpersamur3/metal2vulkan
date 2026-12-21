@@ -838,7 +838,7 @@ fn one_creation_specializes_each_stage_once() {
 /// `texture2d<quaternion, sample>`; Metal's answer for neither is measured) answers as the
 /// fixture does, while the reflection of each refuses the type.
 #[test]
-fn direct_argument_use_is_decided_where_the_reflection_refuses_a_type() {
+fn direct_argument_use_is_decided_where_the_reflection_answers_an_unmeasured_type() {
     use crate::error::{DiagName, Error, Feature};
     use crate::pipeline::ComputePipelineDescriptor;
     let path = fixtures_dir().join("examples/icb_direct_arguments.ll");
@@ -873,16 +873,9 @@ fn direct_argument_use_is_decided_where_the_reflection_refuses_a_type() {
         return;
     };
     let budget = Budget::standard();
-    let refused_type = |answer: Result<(), Error>, symbol: &str, at: &str| match answer {
-        Err(Error::Unsupported(unsupported)) => {
-            assert_eq!(unsupported.feature, Feature::Reflection, "{at}");
-            assert_eq!(unsupported.symbol, Some(DiagName::new(symbol)), "{at}");
-        }
-        other => panic!("{at}: {other:?}"),
-    };
     for kernel in ["buffer_kernel", "texture_kernel"] {
         let descriptor = ComputePipelineDescriptor::new(source(&unmeasured, kernel));
-        refused_type(descriptor.reflection(&budget).map(drop), BUFFER, kernel);
+        assert!(descriptor.reflection(&budget).is_ok(), "{kernel}");
     }
     for (fragment, uses) in [
         ("plain_fragment", vec![]),
@@ -903,11 +896,14 @@ fn direct_argument_use_is_decided_where_the_reflection_refuses_a_type() {
             descriptor
         };
         if matches!(fragment, "texture_fragment" | "sampler_fragment") {
-            refused_type(
-                render(&unmeasured).reflection(&budget).map(drop),
-                TEXTURE,
-                fragment,
-            );
+            // a texture type still unmeasured stays refused, naming the type
+            match render(&unmeasured).reflection(&budget).map(drop) {
+                Err(Error::Unsupported(unsupported)) => {
+                    assert_eq!(unsupported.feature, Feature::Reflection, "{fragment}");
+                    assert_eq!(unsupported.symbol, Some(DiagName::new(TEXTURE)), "{fragment}");
+                }
+                other => panic!("{fragment}: {other:?}"),
+            }
         }
         for library in [&measured, &unmeasured] {
             let entries = StageEntries::new();

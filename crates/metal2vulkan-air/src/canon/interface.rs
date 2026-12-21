@@ -390,6 +390,11 @@ fn overlapping(name: &DiagName, params: &[ParamBinding]) -> Result<(), Error> {
             .iter()
             .any(|q| overlap(p, q))
         {
+            if std::env::var("M2V_DBG").is_ok() {
+                for q in params.get(..i).unwrap_or_default().iter().filter(|q| overlap(p, q)) {
+                    eprintln!("OVERLAP {name:?}: later {:?} vs earlier {:?}", p, q);
+                }
+            }
             return Err(InputError::new(
                 InputErrorKind::Request(RequestError::OverlappingArgument {
                     param: p.param,

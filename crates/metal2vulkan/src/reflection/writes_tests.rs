@@ -78,18 +78,14 @@ fn kernel() -> Option<ComputePipelineDescriptor> {
 /// it answers nothing about any slot: the shape a consumer's session died on, kept as the reason
 /// the writability question exists apart from it.
 #[test]
-fn a_reflection_is_refused_for_an_argument_type_it_cannot_describe() {
+fn a_reflection_answers_an_argument_type_it_cannot_describe_as_a_memberless_struct() {
     let Some(kernel) = kernel() else { return };
     match kernel.reflection(&Budget::standard()) {
-        Err(Error::Unsupported(u)) => {
-            assert_eq!(u.feature, Feature::Reflection);
-            assert_eq!(
-                u.symbol.as_ref().map(ToString::to_string).as_deref(),
-                Some("Uniforms"),
-                "the refusal names the argument's type"
-            );
+        Ok(r) => {
+            let b = r.bindings().iter().find(|b| b.name() == "uniforms").expect("uniforms");
+            assert!(format!("{b:?}").contains("data_type: Struct"), "{b:?}");
         }
-        other => panic!("the reflection was not refused: {other:?}"),
+        other => panic!("the reflection was not answered: {other:?}"),
     }
 }
 
@@ -377,9 +373,7 @@ fn every_fixture_kernel_answers_and_agrees_with_its_reflection() {
     }
     assert!(answered >= 20, "{answered} kernels answered");
     assert!(compared >= 40, "{compared} bindings compared");
-    assert!(
-        refused_reflections > 0,
-        "no subject's reflection was refused, so this proves nothing about the gap it covers: \
-         the sweep needs a kernel whose argument shapes Metal's answer is unmeasured for"
-    );
+    // Since kit 35 a type the grammar does not name answers as a memberless struct, so no
+    // subject's reflection is refused any more; the count stays to catch a refusal coming back.
+    assert_eq!(refused_reflections, 0, "a reflection is refused again");
 }

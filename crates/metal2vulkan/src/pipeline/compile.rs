@@ -1520,7 +1520,22 @@ pub(crate) fn specialized_properties(
                     return reflection::entry_properties(ep);
                 }
                 let before = reflection::UnspecializedReads::of(&decoded.module, &decoded.abi, ep);
-                let spec = air::specialize_linked(decoded, &req, &[], m)?;
+                let spec = match air::specialize_linked(decoded, &req, &[], m).map_err(Error::from) {
+                    Ok(spec) => spec,
+                    // A call through a linked function nothing supplies yet (the pipeline's own
+                    // linked functions come later): the attributes are those the entry reads
+                    // with the calls left in.
+                    Err(Error::NeedsInput(RuntimeInput::LinkedFunction { .. })) => {
+                        let d = air::decode(r.bitcode, m)?;
+                        let ep = air::canon::select(&d.module, &d.abi, &req.entry)?;
+                        let before = reflection::UnspecializedReads::of(&d.module, &d.abi, ep);
+                        let spec = metal2vulkan_air::canon::with_lenient_linked(|| {
+                            air::specialize_linked(d, &req, &[], m)
+                        })?;
+                        return reflection::entry_properties(&reflection::specialized_reads(&spec, &before)?);
+                    }
+                    Err(e) => return Err(e),
+                };
                 reflection::entry_properties(&reflection::specialized_reads(&spec, &before)?)
             },
         )
