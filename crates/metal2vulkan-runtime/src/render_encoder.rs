@@ -1668,8 +1668,7 @@ impl RenderCommandEncoder {
         let mut srgb = [0u128; 2];
         for &(table, slot, access) in &draws.textures {
             let encodes = lowered[table]
-                && access.writes()
-                && !draws.storage_reads.contains(&(table, slot))
+                && (access.writes() || draws.storage_reads.contains(&(table, slot)))
                 && (self.tables[table].texture(slot)).is_some_and(|t| t.encodes() && !t.swaps());
             if encodes {
                 srgb[table] |= 1 << slot;

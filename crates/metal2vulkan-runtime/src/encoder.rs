@@ -1349,7 +1349,7 @@ impl ComputeCommandEncoder {
                             .map(|gap| (slot, gap)));
                         None
                     }
-                    Some(Some(texture)) if access.writes() && !read && texture.encodes() => {
+                    Some(Some(texture)) if stored && texture.encodes() => {
                         match texture.swaps() {
                             true => bgra |= 1 << slot,
                             false => srgb |= 1 << slot,
