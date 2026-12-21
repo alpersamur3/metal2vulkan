@@ -114,10 +114,26 @@ pub fn select(cx: &mut SelectCx<'_>, at: InstId, inst: &Inst) -> Result<ArithStr
     if is_ptr && null_constant(cx, src, inst.ty) {
         return null_member(cx, at, inst.ty);
     }
+    // A pointer into a typed object (a constant or local one) is read by its offset shape, not by a
+    // value of its own: its accesses read its offset shape (`access::local`), through the sources
+    // provenance resolved for this extraction (`MemoryPlan::extract_sources`).
+    if is_ptr
+        && matches!(
+            cx.memory.repr(Value::Inst(at)),
+            Some(Repr::ConstPtr(_) | Repr::PrivPtr(crate::memory::provenance::PrivForm::Typed(_)))
+        )
+        && cx
+            .memory
+            .extract_sources
+            .binary_search_by_key(&at, |(id, _)| *id)
+            .is_ok()
+    {
+        return Ok(ArithStrategy::PointerAggregate);
+    }
     // The inserted value must be one emission produces, in the representation the result has.
     let here = cx.lowered_repr(Value::Inst(at), inst.ty)?;
     let there = match src {
-        Value::Const(_) if cx.constant(src).is_none() => return Err(not_lowered()),
+        Value::Const(_) if !is_ptr && cx.constant(src).is_none() => return Err(not_lowered()),
         _ => cx.lowered_repr(src, inst.ty)?,
     };
     if here != there {

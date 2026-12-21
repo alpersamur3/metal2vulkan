@@ -2248,6 +2248,27 @@ pub enum DrawKind {
     /// through, as `AttachmentRead` says, a drawable's texture among them. Metal reads the
     /// attachment at the fragment's pixel.
     FetchedAttachment,
+    /// The fetching draw of [`FetchedAttachment`](Self::FetchedAttachment) in a pass of the no
+    /// inputs form where its pipeline needs the own inputs form (it reads in place and no
+    /// feedback loop exists).
+    FetchedNoInputs,
+    /// A fetched colour the pass does not set.
+    FetchedNoColor,
+    /// A fetched colour whose texture is of a type the fetch does not read (a 2D texture where
+    /// the function fetches an array, or the reverse, or 1D, 3D and cube textures).
+    FetchedType,
+    /// A fetched colour of a layered pass (an array texture the pass renders more than one layer
+    /// of) that is not read in place.
+    FetchedLayers,
+    /// A fetched colour the pass renders in a stand-in or whose texture is a YCbCr image.
+    FetchedStandIn,
+    /// A fetched colour whose texture does not read attachments through its second element, or
+    /// whose base level and layer are not the attachment's.
+    FetchedBase,
+    /// A fetched colour whose image another attachment of the pass shares.
+    FetchedShared,
+    /// A fetched colour plane the device does not hold in the feedback loop layout.
+    FetchedPlane,
     /// A draw at a base instance other than 0 through a pipeline state that steps a vertex layout
     /// per instance at a rate above 1, on a device that does not report
     /// `supportsNonZeroFirstInstance`: Vulkan's divisor takes `firstInstance` 0 alone there

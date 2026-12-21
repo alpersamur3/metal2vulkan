@@ -4088,7 +4088,7 @@ impl RenderCommandEncoder {
         let own_inputs = self.own_inputs();
         if !own_inputs && draws.needs_own_inputs {
             return Err(Error::Unsupported(Gap::Draw {
-                kind: DrawKind::FetchedAttachment,
+                kind: DrawKind::FetchedNoInputs,
             }));
         }
         let pipeline = compiled.pipeline(topology, self.raster, words, own_inputs)?;
@@ -4773,7 +4773,7 @@ impl RenderCommandEncoder {
         });
         if !self.own_inputs() && draws.needs_own_inputs {
             return Err(Error::Unsupported(Gap::Draw {
-                kind: DrawKind::FetchedAttachment,
+                kind: DrawKind::FetchedNoInputs,
             }));
         }
         let pipeline = compiled.pipeline(topology, self.raster, words, self.own_inputs())?;
@@ -4945,17 +4945,13 @@ impl RenderCommandEncoder {
         // (`Pass::planes`) shares its texture's hazard id and not the image the read reaches, its
         // colour plane's.
         for &color in &draws.fetched {
-            let fetched = || {
-                Err(Error::Unsupported(Gap::Draw {
-                    kind: DrawKind::FetchedAttachment,
-                }))
-            };
+            let fetched = |kind: DrawKind| Err(Error::Unsupported(Gap::Draw { kind }));
             if !self.own_inputs() && draws.needs_own_inputs {
-                return fetched();
+                return fetched(DrawKind::FetchedNoInputs);
             }
             let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref)
             else {
-                return fetched();
+                return fetched(DrawKind::FetchedNoColor);
             };
             // Without the loop, a colour the pass renders as its own input attachment, which the
             // function reads through that input where its word says so, is read in place: where
@@ -4998,18 +4994,31 @@ impl RenderCommandEncoder {
                 }
                 _ => false,
             };
-            let readable = shaped
-                && target.stand_in.is_none()
-                && target.ycbcr.is_none()
-                && texture.attachment_reads()
+            if !shaped {
+                let array_texture = matches!(
+                    texture.descriptor().texture_type,
+                    crate::TextureType::Type2DArray | crate::TextureType::Type2DMultisampleArray
+                );
+                return fetched(match array_texture && arrayed && a.layers != 1 {
+                    true => DrawKind::FetchedLayers,
+                    false => DrawKind::FetchedType,
+                });
+            }
+            if target.stand_in.is_some() || target.ycbcr.is_some() {
+                return fetched(DrawKind::FetchedStandIn);
+            }
+            if !(texture.attachment_reads()
                 && texture.base() == [a.level, a.layer]
-                && texture.second_resource_id().index != 0
-                && (self.pass.targets())
-                    .filter(|t| t.texture.hazard_id() == hazard)
-                    .count()
-                    == 1 + planes;
-            if !readable {
-                return fetched();
+                && texture.second_resource_id().index != 0)
+            {
+                return fetched(DrawKind::FetchedBase);
+            }
+            if (self.pass.targets())
+                .filter(|t| t.texture.hazard_id() == hazard)
+                .count()
+                != 1 + planes
+            {
+                return fetched(DrawKind::FetchedShared);
             }
             // Its alpha plane, read through its set-2 element, which holds the plane at home in
             // the feedback layout, the layout the pass renders it in: where the device's image
@@ -5018,7 +5027,7 @@ impl RenderCommandEncoder {
                 let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
                 let plane = (self.pass.planes.iter()).find(|p| p.texture.hazard_id() == hazard);
                 if !texture.looped() || plane.is_none_or(|p| p.layout != looped) {
-                    return fetched();
+                    return fetched(DrawKind::FetchedPlane);
                 }
             }
             if !texture.looped() {

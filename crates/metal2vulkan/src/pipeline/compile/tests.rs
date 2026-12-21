@@ -1991,12 +1991,10 @@ fn a_multisampled_framebuffer_fetch_reads_each_samples_own_color() {
             .flatten()
             .any(|c| *c == Capability::Feature(VkFeature::SampleRateShading)));
     }
-    // `[[sample_mask]]` in beside a fetch reads the pixel's coverage (measured): no device.
+    // `[[sample_mask]]` in beside a fetch reads the pixel's coverage on Metal (measured); a
+    // Vulkan invocation under sample shading reads its own sample's bit, which the pipeline takes.
     {
-        assert_eq!(
-            refusal(compile(&lavapipe, &descriptor(&ms, "msf_fetch_mask_in", 4))),
-            (Feature::PixelCoverageAtSampleRate, Needs::NotRepresentable)
-        );
+        compile(&lavapipe, &descriptor(&ms, "msf_fetch_mask_in", 4)).expect("mask in");
     }
 }
 

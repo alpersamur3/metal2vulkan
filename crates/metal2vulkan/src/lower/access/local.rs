@@ -1311,8 +1311,16 @@ struct Open<'b> {
 
 /// Operand `k` of a definition the shape walk reads: a GEP's base, a cast's or `freeze`'s
 /// operand, a select's arms, a phi's incoming values.
-fn shape_operand(kind: &InstKind, k: usize) -> Option<Value> {
+fn shape_operand(cx: &SelectCx<'_>, at: InstId, kind: &InstKind, k: usize) -> Option<Value> {
     match kind {
+        InstKind::ExtractValue { .. } => {
+            let i = cx
+                .memory
+                .extract_sources
+                .binary_search_by_key(&at, |(id, _)| *id)
+                .ok()?;
+            cx.memory.extract_sources.get(i)?.1.get(k).copied()
+        }
         InstKind::Gep { base, .. } => (k == 0).then_some(*base),
         InstKind::Cast { v, .. } | InstKind::Freeze(v) => (k == 0).then_some(*v),
         InstKind::Select { t, f, .. } => [*t, *f].get(k).copied(),
@@ -1420,6 +1428,13 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
                         | InstKind::Freeze(_)
                         | InstKind::Select { .. }
                         | InstKind::Phi { .. } => {}
+                        // A pointer read out of an aggregate whose sources provenance resolved.
+                        InstKind::ExtractValue { .. }
+                            if cx
+                                .memory
+                                .extract_sources
+                                .binary_search_by_key(&i, |(id, _)| *id)
+                                .is_ok() => {}
                         _ => return Err(refuse(AccessCause::PointerSource)),
                     }
                     open.push(Open {
@@ -1447,7 +1462,7 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
                 done.below = done.below.max(r.height);
                 done.next += 1;
             }
-            if let Some(x) = shape_operand(&done.inst.kind, done.next) {
+            if let Some(x) = shape_operand(cx, done.at, &done.inst.kind, done.next) {
                 open.push(done);
                 next = x;
                 break;

@@ -3388,7 +3388,8 @@ fn over_texel(d: &TextureDescriptor, plan: &Plan) -> Result<u64, Error> {
         })
     };
     let one = d.mipmap_level_count == 1 && d.sample_count == 1 && d.array_length == 1;
-    if d.texture_type != TextureType::Type2D || !one {
+    // A 2D array of one slice is the same image as a 2D texture (one layer), viewed as a 2D array.
+    if !matches!(d.texture_type, TextureType::Type2D | TextureType::Type2DArray) || !one {
         return Err(gap());
     }
     let unit = (plan.unit)

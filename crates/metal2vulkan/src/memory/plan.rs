@@ -370,6 +370,9 @@ pub struct MemoryPlan {
     /// provenance bounds their offsets to their arrays, so lowering keeps each run-time index of
     /// one into the private arena inside its array ([`MemoryPlan::is_array_gep`]).
     pub array_geps: Vec<(InstId, i64)>,
+    /// The sources of the pointer-typed `extractvalue`s that read only known pointers, sorted
+    /// (`provenance::Provenance::extract_sources`).
+    pub extract_sources: Vec<(InstId, Vec<Value>)>,
     /// The handle words merged at a join (`provenance::WordWebs`): each sink of a web that holds
     /// handles has its sources' facts, and lowering holds the web's integers as handle indices.
     pub words: crate::memory::provenance::WordWebs,
@@ -815,6 +818,7 @@ impl Planner<'_> {
             cells: prov.cells,
             abi: prov.abi,
             array_geps: prov.array_geps,
+            extract_sources: prov.extract_sources,
             words: prov.words,
             fragment_values,
         })

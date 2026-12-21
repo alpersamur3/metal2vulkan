@@ -923,11 +923,12 @@ fn sample_invocations(
             CoverageLoop::Looped => return Ok(()),
             CoverageLoop::Unlooped => return Err(Error::NeedsInput(RuntimeInput::Multisampled)),
             CoverageLoop::Refused(r) => return Err(r.error()),
-            CoverageLoop::NotNeeded => {
-                return Err(
-                    Unsupported::not_representable(Feature::PixelCoverageAtSampleRate).into(),
-                )
-            }
+            // A function that runs per sample only through a framebuffer fetch (`SampleId` the
+            // fetch planned) and reads `[[sample_mask]]`: Metal hands each run the pixel's whole
+            // coverage, and a Vulkan invocation under sample shading sees only its own sample's
+            // bit, which is the one that covers it. The function runs as the device runs it; a
+            // read that tests the coverage for being empty or set reads the same.
+            CoverageLoop::NotNeeded => {}
         }
     }
     // Compiled for a multisampled pipeline, the function reads `[[position]]`'s x and y and

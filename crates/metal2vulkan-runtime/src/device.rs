@@ -290,6 +290,8 @@ pub(crate) struct Core {
     /// `floor::Capabilities::tile_image_color_read`: dynamic rendering uses coherent
     /// `VK_EXT_shader_tile_image` reads for in-place color fetches without interrupting rendering.
     pub(crate) tile_image_color_read: bool,
+    /// `floor::Capabilities::probe`.
+    pub(crate) probe: String,
     /// `core.shader_clip_distance` enabled on this device: required for the render encoder's
     /// depth-range folding twin (`render_encoder.rs`).
     pub(crate) shader_clip_distance: bool,
@@ -1076,6 +1078,7 @@ impl Device {
             feedback_loop: capabilities.feedback_loop,
             raster_order: capabilities.raster_order,
             tile_image_color_read: capabilities.tile_image_color_read,
+            probe: capabilities.probe.clone(),
             shader_clip_distance: capabilities.features.core.shader_clip_distance == vk::TRUE,
             multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
             render_passes,
@@ -1226,6 +1229,12 @@ impl Device {
     pub fn max_threadgroup_memory_length(&self) -> u32 {
         let max = self.shared.core.limits.max_shared_memory;
         (max.saturating_sub(VOTE_BYTES) / 16 * 16).min(METAL_THREADGROUP_MEMORY)
+    }
+
+    /// The device's listings of the extensions that decide how a pass reads its attachments, and
+    /// whether the runtime enabled them (`floor::Capabilities::probe`).
+    pub fn attachment_read_probe(&self) -> String {
+        self.shared.core.probe.clone()
     }
 
     /// `supportsTextureSampleCount:`: whether `count` is a sample count the device renders into a

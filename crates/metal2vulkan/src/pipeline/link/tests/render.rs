@@ -2126,8 +2126,9 @@ fn multisampled_fragment_invocations_follow_metals_measured_rules() {
             Links,
         ),
         (
+            // A function whose per-sample runs a fetch alone makes reads its own sample's bit.
             fragment(vec![], vec![B::SampleId, B::SampleMaskIn], false),
-            Coverage,
+            Links,
         ),
         (fragment(vec![], vec![B::SampleId, bary], false), Links),
         (
@@ -2175,7 +2176,7 @@ fn multisampled_fragment_invocations_follow_metals_measured_rules() {
         ),
         (
             compiled(vec![sample], vec![B::SampleMaskIn], true, false),
-            Coverage,
+            Links,
         ),
         // Side effects compiled for the pipeline, with the pixel forms and without them.
         (
@@ -2253,13 +2254,9 @@ fn multisampled_fragment_invocations_follow_metals_measured_rules() {
             Capability::Feature(VkFeature::SampleRateShading)
         ))
     );
-    // The pixel's coverage at sample rate is no device's to gain: a device without
-    // `sampleRateShading` refuses it as not representable too, not as the feature it lacks.
-    let covering: Vec<_> = cases.iter().filter(|(_, at4)| *at4 == Coverage).collect();
-    assert_eq!(covering.len(), 2);
-    for (fa, _) in covering {
-        assert_eq!(link(&[&va, fa], &at(4), &p).unwrap_err(), coverage);
-    }
+    // `[[sample_mask]]` beside a per-sample fetch is read as the invocation's own sample's bit
+    // (the module's `NotNeeded` arm), which needs no device feature: no case is refused for it.
+    assert!(cases.iter().all(|(_, at4)| *at4 != Coverage));
 }
 
 /// The graphics state states whether the fragment function reads `[[barycentric_coord]]`, from the

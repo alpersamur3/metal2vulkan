@@ -1313,6 +1313,9 @@ pub struct Capabilities {
     /// `VK_EXT_shader_tile_image` with `shaderTileImageColorReadAccess` and
     /// `shaderTileImageCoherentReadAccelerated` on a dynamic-rendering (`feedback_loop`) device.
     pub tile_image_color_read: bool,
+    /// The device's listings of the extensions that decide how a pass reads its attachments, and
+    /// what the runtime makes of them, as one line of `name=listed/enabled` words.
+    pub probe: String,
     /// The features device creation enables: every one the floor requires, each of the optional,
     /// step-rate, min-LOD, fill-mode, alpha-to-one, quad-control, pixel-interlock, linear-attachment
     /// and fault-report ones the device reports, the attachment-read ones where
@@ -1813,6 +1816,20 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
         feedback_loop,
         raster_order,
         tile_image_color_read,
+        probe: {
+            let on = |b: bool| u8::from(b);
+            format!(
+                "lr{} ro{}/{} fl{}/{} ti{}/{} mv{}",
+                on(listed(c"VK_KHR_dynamic_rendering_local_read")),
+                on(listed(c"VK_EXT_rasterization_order_attachment_access")),
+                on(raster_order),
+                on(listed(c"VK_EXT_attachment_feedback_loop_layout")),
+                on(feedback_loop),
+                on(listed(c"VK_EXT_shader_tile_image")),
+                on(tile_image_color_read),
+                on(listed(c"VK_KHR_multiview")),
+            )
+        },
         calibrates,
         features,
         extensions: DEVICE_EXTENSIONS

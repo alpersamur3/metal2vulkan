@@ -613,6 +613,9 @@ pub struct Provenance {
     pub array_geps: Vec<(InstId, i64)>,
     /// The handle words merged at a join ([`WordWebs`]).
     pub words: WordWebs,
+    /// The pointer sources of each pointer-typed `extractvalue` whose sources are all known
+    /// values (no load, no intersection), sorted by instruction.
+    pub extract_sources: Vec<(InstId, Vec<Value>)>,
 }
 
 fn invariant(detail: &str) -> Error {
@@ -2722,6 +2725,12 @@ fn classify(
         abi: cx.abi,
         array_geps: cx.array_geps,
         words: cx.words,
+        extract_sources: cx
+            .extracts
+            .iter()
+            .filter(|(_, x)| !x.dynamic && x.intersections.is_empty())
+            .map(|(id, x)| (*id, x.sources.clone()))
+            .collect(),
     })
 }
 
