@@ -171,6 +171,7 @@ pub(super) fn evaluate(
         symbols: &parts.symbols,
         fcs,
         unevaluable,
+        zero: false,
         little: parts.data_layout.endian == Endian::Little,
         mem: BTreeMap::new(),
         current: 0,
@@ -192,7 +193,53 @@ pub(super) fn evaluate(
         });
     let held = ev.held;
     m.release(held);
-    let (inits, evaluated) = result?;
+    let (mut inits, evaluated) = result?;
+    // The shadow run (kit 38): what each global derived from an unsupplied constant holds when
+    // the unsupplied integer constants read as 0, as the client's supplying 0 would. Metal sums a
+    // texture slot from many such flags and binds every slot it names, so the slot of a texture
+    // after an unsupplied flag is the sum of the others, not the undefined value (0) the whole
+    // sum would collapse to. The globals stay derived (every body read of one is still
+    // undefined); only the slot an `air.location_index` names reads this value.
+    if !evaluated.derived.is_empty() && unevaluable == Unevaluable::Refuse {
+        let mut ev = Eval {
+            types: &parts.types,
+            layouts: &layouts,
+            folder: Folder {
+                types: &parts.types,
+                consts: &mut parts.consts,
+                held: 0,
+            },
+            globals: &parts.globals,
+            funcs: &parts.funcs,
+            symbols: &parts.symbols,
+            fcs,
+            unevaluable,
+            zero: true,
+            little: parts.data_layout.endian == Endian::Little,
+            mem: BTreeMap::new(),
+            current: 0,
+            held: charged,
+        };
+        let shadow = order
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, &f)| {
+                ev.current = i;
+                ev.run(f, m)
+            })
+            .and_then(|()| ev.fold(m));
+        let held = ev.held;
+        m.release(held);
+        if let Ok((zero, _)) = shadow {
+            for (g, init) in zero {
+                if evaluated.derived.iter().any(|&(d, _)| d == g) {
+                    if let Some(slot) = inits.iter_mut().find(|(x, _)| *x == g) {
+                        slot.1 = init;
+                    }
+                }
+            }
+        }
+    }
     for (g, init) in inits {
         let global = parts
             .globals
@@ -292,6 +339,8 @@ struct Eval<'a> {
     symbols: &'a crate::ir::Symbols,
     fcs: &'a HashMap<GlobalId, FcState>,
     unevaluable: Unevaluable,
+    /// The second, shadow run ([`evaluate`]): an unsupplied scalar integer constant reads as 0.
+    zero: bool,
     /// Whether the module's data layout is little-endian (`e`), the byte order an access of
     /// another type than its leaves reads and writes them in (`read_bytes`, `write_bytes`).
     little: bool,
@@ -1099,6 +1148,14 @@ impl<'a> Eval<'a> {
     fn load(&mut self, ty: TypeId, p: SVal, at: &Location, m: &mut Meter) -> Result<SVal, Error> {
         let (g, off) = self.pointer(p, at)?;
         if let Some(state) = self.fcs.get(&g).filter(|s| s.decl && !s.supplied) {
+            // kit 38: an unsupplied scalar integer or `bool` constant read by a static initializer
+            // is 0, as when the client supplies 0: CoreRE leaves most of its material constants out
+            // and Metal makes the pipeline with every texture index summed from them. Read as
+            // undefined, a prefix sum of such flags collapsed to the undefined value and every
+            // texture slot it named to 0 (`OverlappingArgument`).
+            if matches!(self.types.get(ty), Some(Type::Int(_))) && self.zero {
+                return Ok(SVal::C(self.int(ty, 0, m)?));
+            }
             return Ok(SVal::Fc(state.index));
         }
         self.cells(g, at, m)?;

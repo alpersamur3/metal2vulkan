@@ -153,9 +153,23 @@ impl Values<'_> {
         }
     }
 
+    /// The slot an `air.location_index` global names. A global derived from an unsupplied constant
+    /// holds, as an initializer, what it computes with every unsupplied integer constant read as 0
+    /// (the shadow run of the static initializers), where one that holds an integer; its other
+    /// reads stay undefined. Otherwise [`Self::int`].
+    fn slot_int(&self, g: GlobalId) -> Result<u64, Error> {
+        if self.fcs.get(&g).is_some_and(|f| !f.supplied && !f.decl) {
+            let init = self.globals.get(g).and_then(|g| g.init);
+            if let Some(Const::Int(v)) = init.and_then(|c| self.consts.get(c)).map(|c| &c.value) {
+                return Ok(*v);
+            }
+        }
+        self.int(g)
+    }
+
     fn resolve(&self, v: &mut AbiInt) -> Result<(), Error> {
         if let AbiInt::Global(g) = *v {
-            let x = u32::try_from(self.int(g)?).map_err(|_| not_evaluable())?;
+            let x = u32::try_from(self.slot_int(g)?).map_err(|_| not_evaluable())?;
             *v = AbiInt::Const(x);
         }
         Ok(())
@@ -380,6 +394,13 @@ fn past_table(r: &ParamRole) -> bool {
 /// (`RequestError::OverlappingArgument`). Arguments of different tables never overlap, and a
 /// parameter gated off binds no slot. A count of 0 binds none either.
 fn overlapping(name: &DiagName, params: &[ParamBinding]) -> Result<(), Error> {
+    if std::env::var("M2V_DBG2").is_ok() {
+        for p in params {
+            if let Some((_t, i, c)) = slots(p) {
+                eprintln!("SLOT {name:?} {} {i}+{c} {:?}", p.param, p.name);
+            }
+        }
+    }
     for (i, p) in params.iter().enumerate() {
         let Some((_, index, count)) = slots(p) else {
             continue;

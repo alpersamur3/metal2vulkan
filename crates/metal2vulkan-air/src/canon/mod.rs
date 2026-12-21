@@ -535,6 +535,9 @@ pub fn specialize_dynamic(
     let evaluated = static_init::evaluate(&mut parts, &fcs, static_init::Unevaluable::Refuse, m)?;
     for (g, index) in evaluated.derived {
         m.charge(std::mem::size_of::<(GlobalId, sccp::FcState)>() * 2)?;
+        if std::env::var("M2V_DBG2").is_ok() {
+            eprintln!("DERIVED {:?} from fc {:?}", parts.globals.get(g).map(|x| x.name.clone()), index);
+        }
         fcs.insert(
             g,
             sccp::FcState {
