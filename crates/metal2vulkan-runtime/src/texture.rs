@@ -5954,6 +5954,13 @@ impl TextureInner {
 }
 
 impl Texture {
+    /// The Vulkan format of the texture's image (as `vk::Format` raw) and how the image holds the
+    /// pixel format ([`FormatEmulation`]'s name), for a diagnosis; `None` for a texture buffer.
+    pub fn format_probe(&self) -> Option<(i32, String)> {
+        let image = self.inner.image_of()?;
+        Some((image.format.as_raw(), format!("{:?}", self.inner.emulation())))
+    }
+
     /// What a pass that resolves into the texture finds of its image, for a refusal's diagnosis:
     /// the image's usage bits, its aspects, and flags (bit 0 it has a resolve image in place of a
     /// linear one, bit 1 it is a marked linear plane, bit 2 it has an image at all).
