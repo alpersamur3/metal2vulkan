@@ -657,6 +657,15 @@ pub fn graphics_state(
         });
     }
     second_planes(r, used, &written, &mut color_attachments, p)?;
+    // Under an empty mask the attachment is written nowhere, so its blend changes nothing and
+    // is not given to Vulkan: a Source1 factor there would count the attachment against the
+    // dual-source limit (a color past the limit whose writes are dropped, or one no function
+    // output writes).
+    for s in color_attachments.iter_mut().flatten() {
+        if s.write_mask.is_empty() {
+            s.blend = None;
+        }
+    }
     if let Some(fs) = fs {
         check_outputs(r, fs, &color_attachments, p)?;
     }
