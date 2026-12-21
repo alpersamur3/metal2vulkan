@@ -107,3 +107,38 @@ fn a_blend_sweep_of_a_rule_the_device_converts_compiles_under_one_map() {
     }
     assert!(converted > 0, "no committed profile converts on the device");
 }
+
+/// A blended attachment held rotated or as an extended-range code at an index at or past the
+/// device's dual-source limit (Safari's three-attachment passes, `path_blit_frag_lph`) takes no
+/// second output: `rotated_factors` names only attachments below the limit, and
+/// `past_dual_limit` names exactly those that would need one past it.
+#[test]
+fn an_attachment_past_the_dual_source_limit_takes_no_second_output() {
+    let mut seen_past = 0;
+    for (stem, dev) in crate::metal::format::tests::committed_devices() {
+        let p = dev.profile();
+        let max = p.fields().limits.max_fragment_dual_src_attachments;
+        for pf in [
+            PixelFormat::BGRA10XR,
+            PixelFormat::BGR10XR,
+            PixelFormat::ARGB8Unorm,
+        ] {
+            let mut colors: Vec<Option<ColorAttachmentDescriptor>> = Vec::new();
+            for i in 0..4 {
+                colors.push(Some(attachment(pf, Some(true))));
+                let _ = i;
+            }
+            let factors = rotated_factors(&colors, p);
+            assert!(factors.keys().all(|&a| a < max), "{stem} {pf:?}");
+            let past = past_dual_limit(&colors, p);
+            assert!(past.iter().all(|&a| a >= max), "{stem} {pf:?}");
+            let all = rotated_factors_unlimited(&colors, p);
+            let expected: std::collections::BTreeSet<u32> =
+                all.keys().copied().filter(|&a| a >= max).collect();
+            assert_eq!(past, expected, "{stem} {pf:?}");
+            assert_eq!(factors.len() + past.len(), all.len(), "{stem} {pf:?}");
+            seen_past += past.len();
+        }
+    }
+    println!("attachments past the dual-source limit with a second output wanted: {seen_past}");
+}

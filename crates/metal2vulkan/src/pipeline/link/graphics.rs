@@ -661,9 +661,17 @@ pub fn graphics_state(
     // is not given to Vulkan: a Source1 factor there would count the attachment against the
     // dual-source limit (a color past the limit whose writes are dropped, or one no function
     // output writes).
-    for s in color_attachments.iter_mut().flatten() {
-        if s.write_mask.is_empty() {
-            s.blend = None;
+    // An attachment whose blend needs a second output past the dual-source limit is written
+    // nowhere (`color_writes::rotated_factors`).
+    let past = crate::pipeline::color_writes::past_dual_limit(&r.color_attachments, p);
+    for (i, s) in color_attachments.iter_mut().enumerate() {
+        if let Some(s) = s {
+            if past.contains(&(i as u32)) {
+                s.write_mask = vk::ColorComponentFlags::empty();
+            }
+            if s.write_mask.is_empty() {
+                s.blend = None;
+            }
         }
     }
     if let Some(fs) = fs {

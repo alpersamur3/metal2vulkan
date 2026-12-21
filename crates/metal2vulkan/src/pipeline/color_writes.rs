@@ -703,6 +703,32 @@ pub(crate) fn rotated_factors(
     colors: &[Option<ColorAttachmentDescriptor>],
     p: &DeviceProfile,
 ) -> BTreeMap<u32, [FactorLane; 4]> {
+    // Vulkan's second output exists only below `maxFragmentDualSrcAttachments`: an attachment
+    // at or past it takes none, and its writes are stored nowhere (`past_dual_limit`).
+    let max = p.fields().limits.max_fragment_dual_src_attachments;
+    let mut all = rotated_factors_unlimited(colors, p);
+    all.retain(|&a, _| a < max);
+    all
+}
+
+/// The attachments of `colors` whose blend needs a second output (`rotated_factors`' kind) at an
+/// index at or past the device's dual-source limit: the pipeline stores nothing there, in place
+/// of a refusal.
+pub(crate) fn past_dual_limit(
+    colors: &[Option<ColorAttachmentDescriptor>],
+    p: &DeviceProfile,
+) -> BTreeSet<u32> {
+    let max = p.fields().limits.max_fragment_dual_src_attachments;
+    rotated_factors_unlimited(colors, p)
+        .into_keys()
+        .filter(|&a| a >= max)
+        .collect()
+}
+
+fn rotated_factors_unlimited(
+    colors: &[Option<ColorAttachmentDescriptor>],
+    p: &DeviceProfile,
+) -> BTreeMap<u32, [FactorLane; 4]> {
     colors
         .iter()
         .enumerate()
