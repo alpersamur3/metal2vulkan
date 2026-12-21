@@ -40,7 +40,7 @@ use crate::cache::Hash256;
 use crate::cache::VariantKey;
 use crate::device::DeviceProfile;
 use crate::error::{
-    DescriptorError, DiagName, Error, Feature, InternalError, InternalKind,
+    DescriptorError, DiagName, Error, Feature, InternalError, InternalKind, RuntimeInput,
     Unsupported,
 };
 use crate::library::function::FunctionSource;
@@ -742,7 +742,26 @@ pub(crate) fn stage_reflection(
                     });
                 }
                 let before = reflection::UnspecializedReads::of(&decoded.module, &decoded.abi, ep);
-                let spec = specialize_request(decoded, &req, r, m)?;
+                let spec = match specialize_request(decoded, &req, r, m) {
+                    Ok(spec) => spec,
+                    // A call through a linked function nothing supplies: the reflection states the
+                    // entry's own declared arguments, as the decoded entry has them.
+                    Err(Error::NeedsInput(RuntimeInput::LinkedFunction { .. })) => {
+                        let decoded = air::decode(r.bitcode, m)?;
+                        let ep = air::canon::select(&decoded.module, &decoded.abi, &req.entry)?;
+                        let ep = bound_entry(&decoded.module, ep, req.open_cl_mode)?;
+                        return Ok(reflection::StageReflection {
+                            bindings: reflection::bindings(
+                                &ep,
+                                &decoded.abi.structs,
+                                reflection::Channel::Pipeline,
+                                &BTreeSet::new(),
+                            )?,
+                            attributes: reflection::read_attributes(&ep)?,
+                        });
+                    }
+                    Err(e) => return Err(e),
+                };
                 let read = reflection::specialized_reads(&spec, &before)?;
                 Ok(reflection::StageReflection {
                     bindings: reflection::bindings(

@@ -602,6 +602,31 @@ fn loaded_member(
     })
 }
 
+/// Whether handle load pointer `ptr` is a null pointer: the load is undefined where it runs, and
+/// it runs nowhere a guard on the pointer lets it (the runtime function constants of a
+/// specialized shader whose pointer a function constant made null), so its handle is the null
+/// handle.
+pub fn null_pointer(e: &Entry, mp: &MemoryPlan, body: &Body, ptr: Value) -> bool {
+    let mut at = ptr;
+    for _ in 0..crate::budget::LAYOUT_NESTING + 1 {
+        match mp.repr(at) {
+            Some(Repr::BufPtr { roots, wide: false }) if mp.roots(roots) == [Root::Null] => {
+                return true
+            }
+            // An address loaded from memory a null pointer addresses (a nested argument buffer
+            // the null runtime function constants hold).
+            Some(Repr::BufPtr { roots, .. }) if mp.roots(roots) == [Root::Dynamic] => {
+                match nested_address(e, &mp.layouts, body, at) {
+                    Some((from, _, _)) => at = from,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The refusal of a load whose argument-buffer member is not known.
 fn unknown_member() -> Error {
     not_implemented(Feature::ArgumentBufferTextures)
@@ -1046,6 +1071,7 @@ impl Working {
                 self.index.insert(id, i);
             }
         }
+        let mut null_loads: Vec<u32> = Vec::new();
         let mut at = self.index.keys().next().copied();
         while let Some(id) = at {
             m.tick(1)?;
@@ -1059,6 +1085,9 @@ impl Working {
                 .ok_or_else(|| invariant("a heap handle outside the body"))?;
             // A load of a member, or the integer round trip of one.
             match (member_load(e, mp, body, inst), &inst.kind) {
+                (Some((ptr, _)), _) if null_pointer(e, mp, body, ptr) => {
+                    null_loads.push(me);
+                }
                 (Some((ptr, align)), _) => {
                     let member = loaded_member(e, mp, body, ptr, align)?;
                     let MemberHandle::Texture(access) = member.access else {
@@ -1117,6 +1146,7 @@ impl Working {
         }
         // Number the groups densely in the order of their first handle, and join their accesses.
         let mut access: Vec<Option<ImageAccess>> = Vec::new();
+        let mut null_groups: BTreeSet<u32> = BTreeSet::new();
         let mut group = BTreeMap::new();
         let mut retained = 0usize;
         let mut at = self.index.iter().next().map(|(k, v)| (*k, *v));
@@ -1146,6 +1176,9 @@ impl Working {
                 (None, b) => *slot = b,
                 _ => {}
             }
+            if null_loads.contains(&me) {
+                null_groups.insert(g);
+            }
             m.charge(map_entry_bytes::<InstId, u32>())?;
             group.insert(id, g);
             at = self
@@ -1155,9 +1188,15 @@ impl Working {
                 .map(|(k, v)| (*k, *v));
         }
         // A group with no load merges only null handles, which the domain calls static.
+        // A group whose loads all read through null pointers is null handles, of any access.
         let access = access
             .into_iter()
-            .map(|a| a.ok_or_else(|| invariant("a heap handle group without a load")))
+            .enumerate()
+            .map(|(g, a)| match a {
+                Some(a) => Ok(a),
+                None if null_groups.contains(&(g as u32)) => Ok(ImageAccess::Sampled),
+                None => Err(invariant("a heap handle group without a load")),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(HeapGroups { group, access })
     }

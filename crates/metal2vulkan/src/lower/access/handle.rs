@@ -1034,9 +1034,37 @@ pub fn select(
             atomic: None,
             ..
         } if result == Some(HandleClass::Texture)
+            && handle_domain(cx, here, HandleClass::Texture)? == DomainKind::Heap
+            && handles::null_pointer(cx.entry, cx.memory, cx.body, *ptr) =>
+        {
+            HandleStrategy::Copy {
+                of: HandleOperand::Const(NULL_HANDLE),
+            }
+        }
+        InstKind::Load {
+            ptr,
+            align,
+            volatile: false,
+            atomic: None,
+            ..
+        } if result == Some(HandleClass::Texture)
             && handle_domain(cx, here, HandleClass::Texture)? == DomainKind::Heap =>
         {
             HandleStrategy::Lookup(Box::new(lookup(cx, *ptr, *align, Table::Handles, m)?))
+        }
+        InstKind::Load {
+            ptr,
+            align,
+            volatile: false,
+            atomic: None,
+            ..
+        } if result == Some(HandleClass::Sampler)
+            && handle_domain(cx, here, HandleClass::Sampler)? == DomainKind::Heap
+            && handles::null_pointer(cx.entry, cx.memory, cx.body, *ptr) =>
+        {
+            HandleStrategy::Copy {
+                of: HandleOperand::NullId,
+            }
         }
         InstKind::Load {
             ptr,
