@@ -34,6 +34,8 @@ use crate::vk;
 
 pub(crate) mod extended_srgb;
 mod footprint;
+mod mips;
+pub use mips::srgb_extended_range_mips;
 mod packed_codes;
 pub(crate) mod padded_srgb;
 mod planes;
