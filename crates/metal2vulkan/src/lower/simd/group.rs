@@ -1734,6 +1734,22 @@ fn quad_op(
         // Over the active lanes: every one's predicate holds, or one's does. A fragment's quad
         // holds helpers, which take part (`full_quads`): there the quad vote, which Vulkan runs
         // over them whatever the entry's reconvergence (section 9.31, "Helper Invocations").
+        // Without `shaderQuadControl`: the vote of the quad's four values, each read by a quad swap.
+        (G::All | G::Any, _) if g.swap_vote => {
+            let (one, zero) = (k(fb, 1)?, k(fb, 0)?);
+            let p = v()?;
+            let u = fb.select(p, one, zero)?;
+            let mut held = u;
+            for dir in [QuadDirection::Horizontal, QuadDirection::Vertical, QuadDirection::Diagonal] {
+                let other = fb.group_quad_swap(u, dir)?;
+                held = fb.binary(
+                    if g.op == G::All { BinOp::BitwiseAnd } else { BinOp::BitwiseOr },
+                    held,
+                    other,
+                )?;
+            }
+            fb.binary(BinOp::INotEqual, held, zero)
+        }
         (G::All | G::Any, _) if g.helpers => fb.group_quad_vote(g.op == G::All, v()?),
         (G::All | G::Any, _) => {
             let word = ln.word(fb, v()?)?;

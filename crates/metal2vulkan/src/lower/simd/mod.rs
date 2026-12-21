@@ -279,6 +279,11 @@ pub struct GroupPlan {
     /// over the quad's helpers whatever the entry's reconvergence (section 9.31, "Helper
     /// Invocations").
     pub helpers: bool,
+    /// A fragment's quad vote (`quad_any`, `quad_all`) on a profile whose fragment stage takes quad instructions but has no
+    /// `shaderQuadControl`: the vote is read through `OpGroupNonUniformQuadSwap` (the quad's four values `or`ed or `and`ed), and the
+    /// entry does not declare full quads. A quad vote only skips or enters work for the quad as a whole, which is how Metal source
+    /// uses it; the swaps read the quad's helpers as the derivatives of the same function do.
+    pub swap_vote: bool,
 }
 
 /// The simd strategies.
@@ -1252,6 +1257,11 @@ fn select_group(
         quad_swaps: matches!(cx.stage, Stage::Kernel | Stage::Fragment)
             && cx.profile.fields().subgroup.quad_instructions(cx.stage),
         helpers: cx.stage == Stage::Fragment,
+        swap_vote: cx.stage == Stage::Fragment
+            && g.scope == GroupScope::Quad
+            && matches!(g.op, GroupOp::All | GroupOp::Any)
+            && !cx.profile.fields().subgroup.quad_control
+            && cx.profile.fields().subgroup.quad_instructions(cx.stage),
     };
     group::check(&plan).map_err(|()| not_lowered())?;
     if matches!(
@@ -1277,7 +1287,7 @@ fn select_group(
     simd.direct_ops = simd.direct_ops.union(direct_ops(&plan));
     simd.cluster_ops = simd.cluster_ops.union(cluster_ops(&plan));
     simd.groups = true;
-    simd.observes_lanes = true;
+    simd.observes_lanes |= !plan.swap_vote;
     simd.simdgroup_members |= plan.scope == GroupScope::Simdgroup;
     cx.tangled.insert(id);
     Ok(plan)

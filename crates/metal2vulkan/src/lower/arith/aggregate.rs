@@ -99,8 +99,15 @@ pub fn select(cx: &mut SelectCx<'_>, at: InstId, inst: &Inst) -> Result<ArithStr
             return Ok(ArithStrategy::Handle(k));
         }
     }
-    let Some(src) = source(cx.body, *agg, indices) else {
-        return member_extract(cx, at, inst, *agg, indices);
+    // The member an insertion chain supplies wholly; where the chain passes an aggregate constant (an insertion of a whole
+    // sub-aggregate constant, then members of it read), `member` reads through the constant to the member's own constant.
+    let src = match source(cx.body, *agg, indices) {
+        Some(src) => src,
+        None => match member(cx, *agg, indices) {
+            Some(Member::Const(c)) => Value::Const(c),
+            Some(Member::Value(v)) => v,
+            _ => return member_extract(cx, at, inst, *agg, indices),
+        },
     };
     // A null or undefined pointer constant is the null pointer in the result's representation,
     // as it is a member-wise phi's member.
