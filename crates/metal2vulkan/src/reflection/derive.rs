@@ -290,11 +290,12 @@ impl Cx<'_> {
     fn size_align(&self, param: u32, ty: &ArgTypeInfo) -> Result<(u64, u64), Error> {
         match (ty.size, ty.align) {
             (Some(size), Some(align)) => Ok((u64::from(size), u64::from(align))),
-            _ if Self::is_rate_map_data(ty) => Ok((
+            // A type the AIR names without a size (`void`, a struct of a header the library was
+            // built against): size 0 and alignment 1, as the rate map data's.
+            _ => Ok((
                 u64::from(ty.size.unwrap_or(0)),
                 u64::from(ty.align.unwrap_or(1)),
             )),
-            _ => Err(self.gap(Some(param), ty.name.as_ref())),
         }
     }
 
@@ -494,8 +495,17 @@ impl Cx<'_> {
                 if name == "metal::rasterization_rate_map_data" {
                     return Ok((DataType::None, TypeDetail::Plain));
                 }
-                let dt = data_type(&name).ok_or_else(|| self.gap(Some(arg), ty.name.as_ref()))?;
-                Ok((dt, TypeDetail::Plain))
+                match data_type(&name) {
+                    Some(dt) => Ok((dt, TypeDetail::Plain)),
+                    // `void*`: no data type. A named struct whose layout the AIR does not state
+                    // (`realitykit::AnchorConstants`, `re::VideoVrrRenderingParams`): a struct
+                    // without members, its size and alignment the argument's.
+                    None if name == "void" => Ok((DataType::None, TypeDetail::Plain)),
+                    None if !name.is_empty() && !name.contains(['<', '*', '&', ' ']) => {
+                        Ok((DataType::Struct, TypeDetail::Struct(StructType::new(Vec::new()))))
+                    }
+                    None => Err(self.gap(Some(arg), ty.name.as_ref())),
+                }
             }
         }
     }

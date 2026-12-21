@@ -745,6 +745,29 @@ impl Function {
         crate::reflection::function_reflection(self, &mut m).map(Some)
     }
 
+    /// [`Function::reflection`] of the function made with the constant values `constants`
+    /// (`newFunctionWithName:constantValues:error:`): the bindings its specialized entry states,
+    /// where an index or count a function constant computes is a constant (the library's answer
+    /// refuses those, whose values Metal states nonsense for). `None` as [`Function::reflection`].
+    pub fn specialized_reflection(
+        &self,
+        constants: &FunctionConstantValues,
+        budget: &Budget,
+    ) -> Result<Option<FunctionReflection>, Error> {
+        let e = self.entry()?;
+        if let EntrySource::Metallib(tags) = &e.source {
+            if !tags.reflection {
+                return Ok(None);
+            }
+        }
+        let mut descriptor = crate::pipeline::FunctionDescriptor::new(self.clone());
+        descriptor.constants = constants.clone();
+        descriptor.specialized = true;
+        let mut m = Meter::new(budget);
+        let stage = crate::pipeline::compile::stage_reflection(&descriptor, 1, false, &mut m)?;
+        Ok(Some(FunctionReflection::from_parts(stage.bindings, None)))
+    }
+
     /// What `MTLFunction` states about the function beyond its name and bindings (the rules are
     /// [`FunctionProperties`]'): its `functionType`, `patchType`, `patchControlPointCount`,
     /// `vertexAttributes` and `stageInputAttributes`. A metallib function answers from its

@@ -125,6 +125,14 @@ pub struct FunctionReflection {
 }
 
 impl FunctionReflection {
+    /// A function's reflection from its parts, for the specialized answer (`Function::specialized_reflection`).
+    pub(crate) fn from_parts(bindings: Vec<Binding>, user_annotation: Option<String>) -> Self {
+        FunctionReflection {
+            bindings,
+            user_annotation,
+        }
+    }
+
     /// `bindings`, in the order the function declares its arguments.
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
