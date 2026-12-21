@@ -2855,8 +2855,20 @@ impl Plan {
     /// it resolves (`resolves`).
     fn image_usage(&self) -> vk::ImageUsageFlags {
         match self.resolves {
-            true => self.usage | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            true => self.usage | self.resolve_usage(),
             false => self.usage,
+        }
+    }
+
+    /// The attachment usage a pass that resolves into the image needs of it: the colour one for a
+    /// colour texture, the depth-stencil one for a depth or stencil texture (a depth resolve target
+    /// made for shaders alone, as the scene pass's resolved depth is).
+    fn resolve_usage(&self) -> vk::ImageUsageFlags {
+        match (self.aspects)
+            .intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)
+        {
+            true => vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            false => vk::ImageUsageFlags::COLOR_ATTACHMENT,
         }
     }
 
@@ -3862,12 +3874,10 @@ fn planned(
     // A one-sample colour texture that Metal does not render into takes the attachment usage
     // too, where its format's features hold it, so that a pass resolves into it
     // (`Plan::resolves`). It is no render target: it reads no attachment of its own pass.
+    let attach = plan.resolve_usage();
     let mut resolves = plan.samples == vk::SampleCountFlags::TYPE_1
-        && plan.aspects == vk::ImageAspectFlags::COLOR
-        && !image_usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
-        && plan
-            .supported
-            .contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+        && !image_usage.contains(attach)
+        && plan.supported.contains(attach)
         && matches!(
             d.texture_type,
             TextureType::Type2D
@@ -3876,7 +3886,7 @@ fn planned(
                 | TextureType::CubeArray
         );
     let resolve_usage = match resolves {
-        true => vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        true => attach,
         false => vk::ImageUsageFlags::empty(),
     };
     let mut list = plan.format_list();
@@ -5944,6 +5954,22 @@ impl TextureInner {
 }
 
 impl Texture {
+    /// What a pass that resolves into the texture finds of its image, for a refusal's diagnosis:
+    /// the image's usage bits, its aspects, and flags (bit 0 it has a resolve image in place of a
+    /// linear one, bit 1 it is a marked linear plane, bit 2 it has an image at all).
+    pub fn usage_probe(&self) -> [u64; 3] {
+        match self.inner.image_of() {
+            Some(i) => [
+                u64::from(i.usage.as_raw()),
+                u64::from(i.aspects.as_raw()),
+                u64::from(i.resolving.is_some())
+                    | u64::from(i.stand_ins.is_some()) << 1
+                    | 4,
+            ],
+            None => [0; 3],
+        }
+    }
+
     /// A Managed texture's named bytes ([`Device::new_managed_texture`]), as a handle of the
     /// buffer, and their places, one for each level and, within it, each slice. `None` for any
     /// other texture.
