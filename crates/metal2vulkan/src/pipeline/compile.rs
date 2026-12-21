@@ -2540,13 +2540,12 @@ pub(crate) fn dual_overflow_colors(spec: &air::Entry, max_dual: u32) -> BTreeSet
             }
         }
     }
-    if dual.is_empty() || written.len() as u64 <= u64::from(max_dual) {
+    // Vulkan's dual-source blending takes locations below the limit only: a write to a color at or
+    // past it, a second output's included, is stored nowhere.
+    if dual.is_empty() {
         return BTreeSet::new();
     }
-    let mut keep: Vec<u32> = dual.iter().copied().collect();
-    keep.extend(written.iter().copied().filter(|a| !dual.contains(a)));
-    keep.truncate(max_dual as usize);
-    written.into_iter().filter(|a| !keep.contains(a)).collect()
+    written.into_iter().filter(|&a| a >= max_dual).collect()
 }
 
 /// The colors the specialized fragment entry `spec` reads through a `[[color(n)]]` input of a

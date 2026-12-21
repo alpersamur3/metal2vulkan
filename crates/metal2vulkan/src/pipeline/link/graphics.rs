@@ -638,6 +638,14 @@ pub fn graphics_state(
                         return Err(Unsupported::not_implemented(Feature::Format).into());
                     }
                     let format = mapping.format;
+                    // A color the function's writes are dropped at, past the dual-source limit
+                    // (`compile::dual_overflow_colors`): it keeps no blend, whose second-output
+                    // factors Vulkan takes below that limit only.
+                    let dropped = fs.is_some_and(|f| f.io.unattached_colors.contains(&(index as u32)));
+                    let (write_mask, blend) = match dropped {
+                        true => (vk::ColorComponentFlags::empty(), None),
+                        false => (write_mask, blend),
+                    };
                     Ok(ColorAttachmentState {
                         format,
                         write_mask,
