@@ -747,6 +747,30 @@ pub(crate) fn stage_reflection(
                     // A call through a linked function nothing supplies: the reflection states the
                     // entry's own declared arguments, as the decoded entry has them.
                     Err(Error::NeedsInput(RuntimeInput::LinkedFunction { .. })) => {
+                        // The calls to the missing functions left in, the constants folded.
+                        let again = air::decode(r.bitcode, m).ok().and_then(|d| {
+                            let ep = air::canon::select(&d.module, &d.abi, &req.entry).ok()?;
+                            let before = reflection::UnspecializedReads::of(&d.module, &d.abi, ep);
+                            metal2vulkan_air::canon::with_lenient_linked(|| specialize_request(d, &req, r, m))
+                                .map_err(|e| { if std::env::var("M2V_DBG").is_ok() { eprintln!("LENIENT: {e}"); } e })
+                                .ok()
+                                .map(|spec| (spec, before))
+                        });
+                        if let Some((spec, before)) = again {
+                            if let Ok(read) = reflection::specialized_reads(&spec, &before) {
+                                if let (Ok(bindings), Ok(attributes)) = (
+                                    reflection::bindings(
+                                        &read,
+                                        &spec.structs,
+                                        reflection::Channel::Pipeline,
+                                        &spec.function_tables,
+                                    ),
+                                    reflection::read_attributes(&read),
+                                ) {
+                                    return Ok(reflection::StageReflection { bindings, attributes });
+                                }
+                            }
+                        }
                         let decoded = air::decode(r.bitcode, m)?;
                         let ep = air::canon::select(&decoded.module, &decoded.abi, &req.entry)?;
                         let ep = bound_entry(&decoded.module, ep, req.open_cl_mode)?;

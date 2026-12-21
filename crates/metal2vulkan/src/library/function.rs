@@ -764,7 +764,46 @@ impl Function {
         descriptor.constants = constants.clone();
         descriptor.specialized = true;
         let mut m = Meter::new(budget);
-        let stage = crate::pipeline::compile::stage_reflection(&descriptor, 1, false, &mut m)?;
+        let stage = match crate::pipeline::compile::stage_reflection(&descriptor, 1, false, &mut m) {
+            Ok(stage) => stage,
+            // An index the constants given compute that no reading of the entry can state (the
+            // constants name arguments that overlap without the linked function that settles them):
+            // the answer for the constants left undefined, the arguments the function declares.
+            Err(Error::Unsupported(u))
+                if u.feature == crate::error::Feature::Reflection
+                    && !constants.is_empty()
+                    && format!("{u}").contains("air.location_index") =>
+            {
+                // First the constants given with every other scalar constant defined as zero, then
+                // none of them.
+                let mut completed = constants.clone();
+                if let Ok(all) = self.function_constants_dictionary() {
+                    for (_, c) in all {
+                        let given = constants.by_index.contains_key(&c.index());
+                        let size = match c.data_type() {
+                            metal::DataType::Bool => 1,
+                            metal::DataType::Int | metal::DataType::UInt | metal::DataType::Float => 4,
+                            _ => 0,
+                        };
+                        if !given && size > 0 {
+                            completed = completed.with_index(
+                                c.index(),
+                                FunctionConstantValue::new(c.data_type(), vec![0u8; size]),
+                            );
+                        }
+                    }
+                }
+                descriptor.constants = completed;
+                match crate::pipeline::compile::stage_reflection(&descriptor, 1, false, &mut m) {
+                    Ok(stage) => stage,
+                    Err(_) => {
+                        descriptor.constants = FunctionConstantValues::defaults();
+                        crate::pipeline::compile::stage_reflection(&descriptor, 1, false, &mut m)?
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        };
         Ok(Some(FunctionReflection::from_parts(stage.bindings, None)))
     }
 

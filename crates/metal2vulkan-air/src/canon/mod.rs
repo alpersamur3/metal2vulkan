@@ -195,6 +195,23 @@ pub struct ConstValue {
     pub bytes: Box<[u8]>,
 }
 
+thread_local! {
+    static LENIENT_LINKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn lenient_linked() -> bool {
+    LENIENT_LINKED.with(std::cell::Cell::get)
+}
+
+/// Runs `f` with calls to linked functions nothing supplies left in the specialized entry, not
+/// refused: for a reflection, which reads the entry's arguments and not its calls' bodies.
+pub fn with_lenient_linked<R>(f: impl FnOnce() -> R) -> R {
+    let was = LENIENT_LINKED.with(|c| c.replace(true));
+    let r = f();
+    LENIENT_LINKED.with(|c| c.set(was));
+    r
+}
+
 /// What to specialize: an entry point by name and the function-constant values supplied for it
 /// (by index). A declared constant without a value is undefined.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1530,7 +1547,10 @@ fn post_check(
                                     );
                                     return Err(InputError::new(kind, at).into());
                                 }
-                                _ => undefined(f)?,
+                                _ => match undefined(f) {
+                                    Err(Error::NeedsInput(MissingInput::LinkedFunction { .. })) if lenient_linked() => continue,
+                                    r => r?,
+                                },
                             }
                         }
                         None => match parts.consts.inline_asm(callee) {
@@ -1554,7 +1574,10 @@ fn post_check(
                         }
                         Unsupported::not_implemented(Feature::Tessellation).naming(diag(symbol(f)))
                     }
-                    _ => undefined(f)?,
+                    _ => match undefined(f) {
+                        Err(Error::NeedsInput(MissingInput::LinkedFunction { .. })) if lenient_linked() => continue,
+                        r => r?,
+                    },
                 },
                 Callee::UnknownIntrinsic(f) => {
                     let intrinsic = symbol(f);

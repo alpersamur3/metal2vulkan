@@ -37,6 +37,33 @@ fn main() {
     if let Ok(path) = std::env::var("DUMP") {
         std::fs::write(&path, library.function(&a[3]).expect("f").bitcode()).expect("w");
     }
+    if std::env::var("REFL").is_ok() {
+        let f = library.function(&a[2]).expect("f");
+        if std::env::var("SCANR").is_ok() {
+            for (name, c) in f.function_constants_dictionary().expect("dict") {
+                let one = FunctionConstantValues::defaults().with_index(c.index(), FunctionConstantValue::new(c.data_type(), vec![1u8, 0, 0, 0][..if c.data_type() == metal2vulkan::metal::DataType::Bool { 1 } else { 4 }].to_vec()));
+                if f.specialized_reflection(&one, &Budget::standard()).is_ok() {
+                    println!("alone ok: {name} {}", c.index());
+                }
+            }
+            return;
+        }
+        if let Ok(v) = std::env::var("ALLB") {
+            for (_, c) in f.function_constants_dictionary().expect("dict") {
+                if c.data_type() == metal2vulkan::metal::DataType::Bool {
+                    fc = fc.with_index(c.index(), FunctionConstantValue::new(metal2vulkan::metal::DataType::Bool, vec![(v == "1") as u8]));
+                } else {
+                    fc = fc.with_index(c.index(), FunctionConstantValue::new(c.data_type(), vec![0u8; 4]));
+                }
+            }
+        }
+        match f.specialized_reflection(&fc, &Budget::standard()) {
+            Ok(Some(r)) => println!("REFL OK {} bindings", format!("{r:?}").len()),
+            Ok(None) => println!("REFL none"),
+            Err(e) => println!("REFL ERR {e}"),
+        }
+        return;
+    }
     let mut fs = FunctionDescriptor::new(library.function(&a[3]).expect("fs"));
     fs.constants = fc;
     let mut d = RenderPipelineDescriptor::new(StageSource::Function(vs));
