@@ -1148,14 +1148,23 @@ impl BlitCommandEncoder {
         // target held in its word's format (`Plan`'s `attachment_word`), or a format the image
         // holds through a conversion, would be filtered as other values.
         use vk::FormatFeatureFlags2 as F;
-        let filters = F::BLIT_SRC | F::BLIT_DST | F::SAMPLED_IMAGE_FILTER_LINEAR;
         let (_, optimal) = core.format_features(texture.image_format());
-        if texture.format() != texture.image_format()
-            || !filtered(texture.emulation())
-            || !optimal.contains(filters)
-        {
+        let blits = F::BLIT_SRC | F::BLIT_DST;
+        // `BGR10_XR` and `BGRA10_XR` are held as the UNORM fields of their codes, each field
+        // affine in the code (`FormatEmulation::ExtendedRangeUnorm`), so the device's linear
+        // filter of the fields is the filter of the decoded values. The `_sRGB` twins are held
+        // as raw integer codes, which a blit does not filter: each level takes the nearest
+        // texel's code (a whole, valid texel, point-sampled; not Apple's box filter).
+        let filter = match texture.emulation() {
+            e if filtered(e) || e == FormatEmulation::ExtendedRangeUnorm => {
+                optimal.contains(blits | F::SAMPLED_IMAGE_FILTER_LINEAR).then_some(vk::Filter::LINEAR)
+            }
+            FormatEmulation::ExtendedRange => optimal.contains(blits).then_some(vk::Filter::NEAREST),
+            _ => None,
+        };
+        let Some(filter) = filter.filter(|_| texture.format() == texture.image_format()) else {
             return Err(Error::Unsupported(Gap::MipmapFilter { pixel_format }));
-        }
+        };
         // The chain's segment marks what it does, in a new one past a signal.
         building.open_segment()?;
         building.keep_texture(texture);
@@ -1260,7 +1269,7 @@ impl BlitCommandEncoder {
                     texture.image(),
                     write,
                     &[region],
-                    vk::Filter::LINEAR,
+                    filter,
                 );
                 if at + 1 == levels {
                     break;

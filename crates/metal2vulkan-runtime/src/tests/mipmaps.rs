@@ -185,4 +185,115 @@ mod on_device {
             );
         });
     }
+
+    /// Level `level` of an 8-byte-texel texture (`BGRA10_XR`'s four 16-bit fields), as fields.
+    fn fields(name: &str, texture: &Texture, level: u32) -> Vec<u16> {
+        let side = (SIDE >> level).max(1);
+        let mut bytes = vec![0u8; (side * side * 8) as usize];
+        let whole = Region {
+            origin: [0; 3],
+            size: [side, side, 1],
+        };
+        let row = u64::from(side) * 8;
+        (texture.get_bytes(&mut bytes, row, row * u64::from(side), whole, level, 0))
+            .unwrap_or_else(|error| panic!("{name}: level {level}: {error}"));
+        bytes.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
+    }
+
+    fn upload(name: &str, texture: &Texture, first: &[u16]) {
+        let bytes: Vec<u8> = first.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let whole = Region {
+            origin: [0; 3],
+            size: [SIDE, SIDE, 1],
+        };
+        let row = u64::from(SIDE) * 8;
+        (texture.replace_region(
+            whole,
+            0,
+            0,
+            crate::HostBytes::from(&bytes[..]),
+            row,
+            row * u64::from(SIDE),
+        ))
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+
+    /// Codes 300 to 499 of a `BGRA10_XR` texel in its 16-bit fields (code * 64): the levels
+    /// are the box of the codes (the field is affine in the code), within one field step.
+    #[test]
+    fn extended_range_levels_are_the_box_of_the_codes_above() {
+        each_device("xr mipmaps", |name, _, device| {
+            let xr = texture(name, &device, PixelFormat::BGRA10XR, LEVELS);
+            let first: Vec<u16> = (0..SIDE * SIDE * 4)
+                .map(|i| {
+                    let (texel, c) = (i / 4, i % 4);
+                    ((300 + ((texel % SIDE) * 23 + (texel / SIDE) * 41 + c * 17) % 200) * 64) as u16
+                })
+                .collect();
+            upload(name, &xr, &first);
+            (generate(name, &device, &xr)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            for level in 1..LEVELS {
+                let above = fields(name, &xr, level - 1);
+                let got = fields(name, &xr, level);
+                let (side, wide) = ((SIDE >> level) as usize, (SIDE >> (level - 1)) as usize);
+                for y in 0..side {
+                    for x in 0..side {
+                        for c in 0..4 {
+                            let at = |x: usize, y: usize| f32::from(above[(y * wide + x) * 4 + c]);
+                            let boxed = (at(2 * x, 2 * y)
+                                + at(2 * x + 1, 2 * y)
+                                + at(2 * x, 2 * y + 1)
+                                + at(2 * x + 1, 2 * y + 1))
+                                / 4.0;
+                            let texel = f32::from(got[(y * side + x) * 4 + c]);
+                            assert!(
+                                (texel - boxed).abs() <= 64.0,
+                                "{name}: level {level} ({x}, {y}) channel {c}: field {texel} \
+                                 against the box {boxed}"
+                            );
+                            assert!(texel >= 300.0 * 64.0, "{name}: level {level} is not zero");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// `BGRA10_XR_sRGB` is held as raw codes: each level takes the code of one texel of the one
+    /// above, never zero.
+    #[test]
+    fn extended_range_srgb_levels_take_a_code_of_the_texels_above() {
+        each_device("xr srgb mipmaps", |name, _, device| {
+            let mut d = TextureDescriptor::new(TextureType::Type2D, PixelFormat::BGRA10XRSRGB, SIDE, SIDE);
+            d.mipmap_level_count = LEVELS;
+            d.usage = TextureUsage::SHADER_READ;
+            d.storage_mode = StorageMode::Shared;
+            let Ok(xr) = device.new_texture_for_views(&d) else {
+                println!("{name}: no BGRA10XRSRGB texture on this device: skipped");
+                return;
+            };
+            let first: Vec<u16> = (0..SIDE * SIDE * 4)
+                .map(|i| {
+                    let (texel, c) = (i / 4, i % 4);
+                    (300 + ((texel % SIDE) * 23 + (texel / SIDE) * 41 + c * 17) % 200) as u16
+                })
+                .collect();
+            upload(name, &xr, &first);
+            (generate(name, &device, &xr)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let one = fields(name, &xr, 1);
+            for y in 0..4usize {
+                for x in 0..4usize {
+                    let got = &one[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+                    let from = |dx: usize, dy: usize| {
+                        let i = ((2 * y + dy) * 8 + 2 * x + dx) * 4;
+                        &first[i..i + 4]
+                    };
+                    assert!(
+                        [(0, 0), (1, 0), (0, 1), (1, 1)].iter().any(|&(dx, dy)| from(dx, dy) == got),
+                        "{name}: level 1 ({x}, {y}) {got:?} is no texel above"
+                    );
+                }
+            }
+        });
+    }
 }
