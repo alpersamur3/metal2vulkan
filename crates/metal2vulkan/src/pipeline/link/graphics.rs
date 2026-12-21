@@ -664,12 +664,19 @@ pub fn graphics_state(
     // An attachment whose blend needs a second output past the dual-source limit is written
     // nowhere (`color_writes::rotated_factors`).
     let past = crate::pipeline::color_writes::past_dual_limit(&r.color_attachments, p);
+    let max_dual = p.fields().limits.max_fragment_dual_src_attachments;
     for (i, s) in color_attachments.iter_mut().enumerate() {
         if let Some(s) = s {
             if past.contains(&(i as u32)) {
                 s.write_mask = vk::ColorComponentFlags::empty();
-            }
-            if s.write_mask.is_empty() {
+                s.blend = None;
+            } else if s.write_mask.is_empty()
+                && p.fields().fragment.dual_src_blend
+                && i as u32 >= max_dual
+                && s.blend.is_some_and(|b| b.reads_second_output())
+            {
+                // Written nowhere, its blend reads a second output Vulkan takes below the limit
+                // only: the blend changes nothing under the empty mask.
                 s.blend = None;
             }
         }

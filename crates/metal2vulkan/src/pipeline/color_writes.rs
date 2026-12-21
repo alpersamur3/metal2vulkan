@@ -705,9 +705,11 @@ pub(crate) fn rotated_factors(
 ) -> BTreeMap<u32, [FactorLane; 4]> {
     // Vulkan's second output exists only below `maxFragmentDualSrcAttachments`: an attachment
     // at or past it takes none, and its writes are stored nowhere (`past_dual_limit`).
-    let max = p.fields().limits.max_fragment_dual_src_attachments;
     let mut all = rotated_factors_unlimited(colors, p);
-    all.retain(|&a, _| a < max);
+    if p.fields().fragment.dual_src_blend {
+        let max = p.fields().limits.max_fragment_dual_src_attachments;
+        all.retain(|&a, _| a < max);
+    }
     all
 }
 
@@ -718,6 +720,9 @@ pub(crate) fn past_dual_limit(
     colors: &[Option<ColorAttachmentDescriptor>],
     p: &DeviceProfile,
 ) -> BTreeSet<u32> {
+    if !p.fields().fragment.dual_src_blend {
+        return BTreeSet::new();
+    }
     let max = p.fields().limits.max_fragment_dual_src_attachments;
     rotated_factors_unlimited(colors, p)
         .into_keys()
