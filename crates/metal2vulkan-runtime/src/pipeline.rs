@@ -1093,6 +1093,14 @@ pub(crate) enum FieldValue {
     /// past which a vertex function's `[[viewport_array_index]]` stores `ViewportIndex` 0
     /// (`PushField::ViewportCount`).
     ViewportCount,
+    /// A `u32`: the vertex amplification the draw is for (`[[amplification_id]]`), written before
+    /// each of the draws a draw of an amplified state makes
+    /// (`PushField::AmplificationId`, `VariantKey::amplification_draws`).
+    AmplificationId,
+    /// A `u32`: that amplification's `renderTargetArrayIndexOffset` (`PushField::AmplificationLayerOffset`).
+    AmplificationLayerOffset,
+    /// A `u32`: that amplification's `viewportArrayIndexOffset` (`PushField::AmplificationViewportOffset`).
+    AmplificationViewportOffset,
     /// Two `f32`s: the near depth of the encoder's first viewport and its far depth less its
     /// near, which a depth range twin's vertex function folds into its position
     /// (`PushField::DepthRangeFold`, `crate::RenderPipelineState::folded`).

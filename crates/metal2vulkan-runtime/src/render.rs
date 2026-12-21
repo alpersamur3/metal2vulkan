@@ -135,6 +135,15 @@ pub struct RenderPipelineState {
     pub(crate) inner: Arc<RenderInner>,
 }
 
+impl RenderPipelineState {
+    /// The vertex amplification count the state was made for (`maxVertexAmplificationCount`), 1
+    /// for a state of none: a state of 2 draws each amplification as a draw of its own
+    /// (`VariantKey::amplification_draws`).
+    pub(crate) fn amplification(&self) -> u32 {
+        (self.inner.descriptor.as_ref()).map_or(1, |d| d.max_vertex_amplification_count.max(1))
+    }
+}
+
 #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
 impl RenderPipelineState {
     /// For the tests: the vertex function and the fragment function the state keeps, none for a
@@ -1387,6 +1396,9 @@ fn draws(
             // `maxVertexAmplificationCount` is above 1 (`RenderPipelineKind::VertexAmplification`),
             // and its render encoder sets no count, so each draw has Metal's default.
             RuntimeFact::AmplificationCount => {}
+            // The variant that draws each vertex amplification as a draw of its own: its fields
+            // are written before each of them (`RenderCommandEncoder::draw`).
+            RuntimeFact::AmplificationDraws { .. } => {}
             // The pulled attributes and their layouts' strides of a post-tessellation function and
             // of a state made for indirect command buffers, which pulls every attribute: the
             // content's own descriptor, whose projection link checked. A stride set per bind is
@@ -1646,6 +1658,15 @@ fn draws(
                 // The encoder's viewport count, below which the vertex or mesh function's index
                 // selects its viewport.
                 PushField::ViewportCount if at == VERTEX || at == MESH => FieldValue::ViewportCount,
+                PushField::AmplificationId if at == VERTEX || at == FRAGMENT => {
+                    FieldValue::AmplificationId
+                }
+                PushField::AmplificationLayerOffset if at == VERTEX || at == FRAGMENT => {
+                    FieldValue::AmplificationLayerOffset
+                }
+                PushField::AmplificationViewportOffset if at == VERTEX || at == FRAGMENT => {
+                    FieldValue::AmplificationViewportOffset
+                }
                 // The viewport's depth range, which a depth range twin's vertex function folds
                 // into its position.
                 PushField::DepthRangeFold if at == VERTEX => FieldValue::DepthRangeFold,
@@ -1766,7 +1787,8 @@ fn draws(
 fn refuse(d: &RenderPipelineDescriptor) -> Result<(), Error> {
     let kind = if !(d.raster_sample_count.is_power_of_two() && d.raster_sample_count <= 64) {
         RenderPipelineKind::SampleCount
-    } else if d.max_vertex_amplification_count != 1 {
+    } else if d.max_vertex_amplification_count != 1 && !(2..=2).contains(&d.max_vertex_amplification_count) {
+        // A count of 2 is drawn one amplification at a time (`VariantKey::amplification_draws`).
         RenderPipelineKind::VertexAmplification
     } else {
         return Ok(());
@@ -1995,10 +2017,28 @@ fn lowered_content(
     budget: &Budget,
 ) -> Result<(RenderPipelineDescriptor, Lowerings), Error> {
     let entries = &core.entries;
+    // A state of a count above 1 compiles as a count of 1 in the draws variant: the draw makes
+    // each amplification a draw of its own, so the pipeline is no multiview one.
+    let descriptor_amplified = descriptor.max_vertex_amplification_count > 1;
+    let single;
+    let descriptor = if descriptor.max_vertex_amplification_count > 1 {
+        let mut one = descriptor.clone();
+        one.max_vertex_amplification_count = 1;
+        single = one;
+        &single
+    } else {
+        descriptor
+    };
+    let amplified = descriptor_amplified;
     let mut variant = VariantKey::new();
     variant.depth_range_fold = fold;
     variant.input_attachments = inputs && !core.feedback_loop;
     variant.tile_image_attachments = core.tile_image_color_read;
+    // A state of a count above 1 is drawn one amplification at a time, in a layered form: its vertex
+    // function writes `Layer` from the amplification's offset (0 at or past the pass's length).
+    if amplified {
+        variant.amplification_draws = Some(metal2vulkan::pipeline::AmplificationDraws::new(true, false));
+    }
     let mut keys = translating(core, || {
         (core.translator).render_variant_key(descriptor, &variant, budget, entries)
     })

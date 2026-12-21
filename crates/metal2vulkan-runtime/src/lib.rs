@@ -171,6 +171,7 @@ pub use pixel_format_info::{PixelFormatInfo, TextureLevelInfo, TextureLevelQuery
 pub use positions::SamplePosition;
 pub use queue::CommandQueue;
 pub use render::RenderPipelineState;
+pub use render_encoder::amplified_draw_counts;
 pub use render_encoder::{
     IndexBuffer, PatchIndexBuffers, RenderCommandEncoder, ScissorRect, Viewport,
     VisibilityResultMode,

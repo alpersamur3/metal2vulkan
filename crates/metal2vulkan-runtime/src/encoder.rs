@@ -2209,6 +2209,9 @@ impl Parameters {
                 | FieldValue::FetchedPlane(_)
                 | FieldValue::RenderTargetArrayLength
                 | FieldValue::ViewportCount
+                | FieldValue::AmplificationId
+                | FieldValue::AmplificationLayerOffset
+                | FieldValue::AmplificationViewportOffset
                 | FieldValue::DepthRangeFold
                 | FieldValue::IndirectRange
                 | FieldValue::IndirectSequence

@@ -929,6 +929,10 @@ pub struct RenderCommandEncoder {
     /// The alpha test reference's 8-bit unorm code (`metal2vulkan::bind::alpha_test_code`),
     /// Metal's 1 until set.
     alpha_test: u32,
+    /// `setVertexAmplificationCount:viewMappings:`: the amplification count (Metal's 1 until set)
+    /// and each view's `[renderTargetArrayIndexOffset, viewportArrayIndexOffset]`.
+    amp_count: u32,
+    amp_offsets: [[u32; 2]; 2],
     /// The line width `set_line_width` set last, Metal's 1 until set.
     line_width: f32,
     /// The depth clip mode and triangle fill mode set last, Metal's `Clip` and `Fill` until set,
@@ -1063,6 +1067,8 @@ impl CommandBuffer {
                     stencil_reference: [0; 2],
                     blend_color: [0.0; 4],
                     alpha_test: alpha_test_code(1.0),
+                    amp_count: 1,
+                    amp_offsets: [[0; 2]; 2],
                     line_width: 1.0,
                     raster,
                     depth_bias: [0.0; 3],
@@ -2374,6 +2380,22 @@ impl RenderCommandEncoder {
         if code != self.alpha_test {
             self.alpha_test = code;
             self.push_filled = false;
+        }
+    }
+
+    /// `setVertexAmplificationCount:viewMappings:`: the count of vertex amplifications the encoder's
+    /// later draws of a state made for 2 make (each its own draw, with the amplification's id and
+    /// its mapping's offsets pushed), and each view's render target array index offset and viewport
+    /// array index offset (`mappings`, one per view; none are offset 0). A count above 2 is kept as
+    /// 2: the device answers `supportsVertexAmplificationCount:` for 1 and 2 alone.
+    pub fn set_vertex_amplification(&mut self, count: u32, mappings: &[[u32; 2]]) {
+        let count = count.clamp(1, 2);
+        let mut offsets = [[0; 2]; 2];
+        for (slot, mapping) in offsets.iter_mut().zip(mappings) {
+            *slot = *mapping;
+        }
+        if count != self.amp_count || offsets != self.amp_offsets {
+            (self.amp_count, self.amp_offsets) = (count, offsets);
         }
     }
 
@@ -3778,6 +3800,28 @@ impl RenderCommandEncoder {
         if patches != patch_call {
             return Err(Error::Refused(Refusal::PatchDraw));
         }
+        // A state made for 2 amplifications draws each as a draw of its own, which a plain or an
+        // indexed draw whose amplification fields lie in the push bytes makes.
+        let amp = state.amplification();
+        let views = if amp > 1 { self.amp_count.clamp(1, amp) } else { 1 };
+        if amp > 1 {
+            let in_push = (draws.fields.iter()).all(|&(place, _, value)| {
+                !matches!(
+                    value,
+                    FieldValue::AmplificationId
+                        | FieldValue::AmplificationLayerOffset
+                        | FieldValue::AmplificationViewportOffset
+                ) || matches!(place, DrawPlace::Push(_))
+            });
+            if !matches!(call, Call::Direct { .. } | Call::Indexed { .. }) || !in_push {
+                return gap(DrawKind::AmplifiedCall);
+            }
+            AMPLIFIED_DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            AMPLIFIED_VIEWS.fetch_add(u64::from(views), std::sync::atomic::Ordering::Relaxed);
+            if self.pass.layers > 1 {
+                AMPLIFIED_LAYERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         // An execution's commands carry their own factors' addresses.
         let executes = matches!(call, Call::Commands { .. });
         if patches && !executes && self.factors.is_none() {
@@ -4420,6 +4464,24 @@ impl RenderCommandEncoder {
                         building.push_draw(core, command, &self.push);
                     }
                 }
+                for view in 0..views {
+                if amp > 1 {
+                    let mapping = self.amp_offsets[(view as usize).min(1)];
+                    if let Some(state) = &self.pipeline {
+                        for &(place, _, value) in &state.inner.compiled.draws.fields {
+                            let DrawPlace::Push(at) = place else { continue };
+                            let at = at as usize;
+                            let word = match value {
+                                FieldValue::AmplificationId => view,
+                                FieldValue::AmplificationLayerOffset => mapping[0],
+                                FieldValue::AmplificationViewportOffset => mapping[1],
+                                _ => continue,
+                            };
+                            self.push[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                        }
+                    }
+                    building.push_draw(core, command, &self.push);
+                }
                 match (call, index) {
                     (
                         Call::Indexed {
@@ -4572,6 +4634,7 @@ impl RenderCommandEncoder {
                         }
                     }
                     (Call::Indexed { .. }, None) => {}
+                }
                 }
             }
         }
@@ -4987,10 +5050,14 @@ impl RenderCommandEncoder {
                 .filter(|p| p.texture.hazard_id() == hazard)
                 .count();
             let arrayed = draws.arrays & 1 << color != 0;
+            let amplified = (self.pipeline.as_ref()).is_some_and(|s| s.amplification() > 1);
             let shaped = match texture.descriptor().texture_type {
                 crate::TextureType::Type2D | crate::TextureType::Type2DMultisample => !arrayed,
                 crate::TextureType::Type2DArray | crate::TextureType::Type2DMultisampleArray => {
-                    arrayed && a.layers == 1
+                    // An amplified state's function reads its pixel's layer (`Draws::arrays` with
+                    // `VariantKey::amplification_draws`), which the second element's array view
+                    // holds as the pass renders it.
+                    arrayed && (a.layers == 1 || (amplified && a.layers <= 2))
                 }
                 _ => false,
             };
@@ -6064,6 +6131,10 @@ fn fill_push(
             FieldValue::ViewportCount => {
                 bytes[at..at + 4].copy_from_slice(&viewports.to_le_bytes());
             }
+            // Each draw of an amplified draw writes its own (`RenderCommandEncoder::draw`).
+            FieldValue::AmplificationId
+            | FieldValue::AmplificationLayerOffset
+            | FieldValue::AmplificationViewportOffset => bytes[at..at + 4].fill(0),
             FieldValue::DepthRangeFold => {
                 bytes[at..at + 4].copy_from_slice(&near.to_le_bytes());
                 bytes[at + 4..at + 8].copy_from_slice(&span.to_le_bytes());
@@ -6291,4 +6362,15 @@ pub(crate) fn viewport_pixels(v: &Viewport, extent: [u32; 2]) -> [[u32; 2]; 2] {
         axis(v.origin_x, v.width, extent[0]),
         axis(v.origin_y, v.height, extent[1]),
     ]
+}
+
+static AMPLIFIED_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AMPLIFIED_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AMPLIFIED_LAYERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The draws of states made for 2 amplifications, the draws they made (one for each amplification
+/// of the encoder's count) and the draws of them in a layered pass, since the process began.
+pub fn amplified_draw_counts() -> [u64; 3] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [AMPLIFIED_DRAWS.load(Relaxed), AMPLIFIED_VIEWS.load(Relaxed), AMPLIFIED_LAYERED.load(Relaxed)]
 }

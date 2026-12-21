@@ -977,6 +977,13 @@ pub fn frag_coord(cx: &mut SelectCx<'_>) -> usize {
     )
 }
 
+/// Plan the fragment's `Layer` input for an arrayed fetch of the amplification draws variant: the
+/// layer the invocation's primitive renders, which the fetch reads. Refused where the profile
+/// lacks `shaderOutputLayer` (or `Geometry`).
+pub fn fetch_layer(cx: &mut SelectCx<'_>) -> Result<usize, Error> {
+    plan::fetch_layer(cx)
+}
+
 /// Plan the fragment's `SampleId` input for a family that reads the invocation's sample
 /// (framebuffer fetch in a multisampled pass): the index of its object, shared with a
 /// `[[sample_id]]` input. Its stage interface states `SampleId`, so the function runs once per

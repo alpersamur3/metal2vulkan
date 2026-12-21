@@ -1746,6 +1746,11 @@ fn identity_pushes(field: PushField, loc: PushLoc, views: bool) -> bool {
     match field {
         PushField::ArgumentTableAddress => matches!(loc, PushLoc::Push { .. }),
         PushField::SlotBindOffset(_) => views,
+        // The amplification draws variant's per-draw words (`VariantKey::amplification_draws`),
+        // which each of a draw's draws writes in the push window.
+        PushField::AmplificationId
+        | PushField::AmplificationLayerOffset
+        | PushField::AmplificationViewportOffset => matches!(loc, PushLoc::Push { .. }),
         PushField::SlotGuestBase(_)
         | PushField::SlotBounds(_)
         | PushField::ZeroAddress
@@ -1774,9 +1779,6 @@ fn identity_pushes(field: PushField, loc: PushLoc, views: bool) -> bool {
         PushField::RootTableAddress
         | PushField::CaptureIndexAddress
         | PushField::MergedDrawAddress
-        | PushField::AmplificationId
-        | PushField::AmplificationLayerOffset
-        | PushField::AmplificationViewportOffset
         | PushField::ReplayRegionAddress
         | PushField::BaseVertexInstance
         | PushField::VerticesPerPrimitive

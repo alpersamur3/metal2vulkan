@@ -477,6 +477,23 @@ impl Device {
         })
     }
 
+    /// [`Device::compile_render_pipeline`] of `d` as the per-amplification-draw variant
+    /// (`VariantKey::amplification_draws`): its maximum vertex amplification count is compiled as
+    /// 1 (a draw of each amplification is a draw of its own, not a multiview one), its vertex
+    /// function reads `[[amplification_id]]` and the amplification's offsets from the push bytes.
+    pub fn compile_render_pipeline_amplified(
+        &self,
+        d: &RenderPipelineDescriptor,
+        b: &Budget,
+        draws: crate::pipeline::AmplificationDraws,
+    ) -> Result<RenderPipeline, Error> {
+        let mut single = d.clone();
+        single.max_vertex_amplification_count = 1;
+        let mut variant = VariantKey::new();
+        variant.amplification_draws = Some(draws);
+        guarded(|| self.render_pipeline(&single, &variant, &mut Meter::new(b)))
+    }
+
     /// Compile the mesh render pipeline `d` under budget `b`: its object function (when it has one)
     /// as it compiles alone, its mesh function as it compiles alone but for a payload that holds
     /// at least the object function's (`LoweringInputs::object_payload`), and its fragment

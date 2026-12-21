@@ -2193,6 +2193,10 @@ pub enum SamplePositionsKind {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DrawKind {
+    /// A draw of a state whose vertex amplification the encoder set above 1 that is not a plain
+    /// or indexed draw (indirect, patches, mesh, or an execution of commands): each amplification
+    /// is a draw of its own, which only those draws make.
+    AmplifiedCall,
     /// The triangle fill mode `Lines` (`setTriangleFillMode:`) on a device without
     /// `fillModeNonSolid`, which a pipeline's `polygonMode` `LINE` needs.
     FillMode,

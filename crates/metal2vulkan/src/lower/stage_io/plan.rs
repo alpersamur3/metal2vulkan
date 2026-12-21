@@ -291,6 +291,21 @@ pub(super) fn builtin(
     builtin_through(sp, b, dir, shape, contract, None)
 }
 
+/// The fragment's `Layer` input for a family that reads the current layer of an arrayed fetch
+/// (the amplification draws variant: its vertex function writes `Layer` from the amplification's
+/// offset): the index of its object, shared with a `[[render_target_array_index]]` input.
+pub(super) fn fetch_layer(cx: &mut SelectCx<'_>) -> Result<usize, Error> {
+    let enabler = enabler(cx, crate::spv::BuiltIn::Layer, Feature::LayeredRendering)?;
+    Ok(builtin_through(
+        &mut cx.families.stage_io,
+        crate::spv::BuiltIn::Layer,
+        IoDir::Input,
+        Shape::U32,
+        StageBuiltin::Layer,
+        enabler,
+    ))
+}
+
 /// [`builtin`]'s object without its contract builtin on the stage interface: a family's own read
 /// of a builtin whose contract would say something else (the shader-side stencil's coverage).
 pub(super) fn builtin_object(

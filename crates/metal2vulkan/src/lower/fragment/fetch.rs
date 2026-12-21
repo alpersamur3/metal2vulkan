@@ -128,7 +128,18 @@ pub(super) fn pixel(
         return fb.composite_construct(uvec2, &[x, y]);
     }
     let uvec3 = fb.module().ty(SType::Vector { elem: u32_, len: 3 })?;
-    let zero = fb.module().constant(Constant::Null { ty: u32_ })?;
-    let zero = fb.module().const_value(zero)?;
-    fb.composite_construct(uvec3, &[x, y, zero])
+    // The layer the primitive renders, where the function is the amplification draws variant's;
+    // else layer 0.
+    let layer = match cx.plan.families.fragment.fetch_layer {
+        Some(object) => {
+            let global = stage_io::object_global(cx, object)?;
+            let global = fb.module().global_value(global)?;
+            fb.load(global, MemAccess::default())?
+        }
+        None => {
+            let zero = fb.module().constant(Constant::Null { ty: u32_ })?;
+            fb.module().const_value(zero)?
+        }
+    };
+    fb.composite_construct(uvec3, &[x, y, layer])
 }

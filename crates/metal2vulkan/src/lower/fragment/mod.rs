@@ -198,6 +198,10 @@ pub struct FragmentPlan {
     /// The stage interface's `FragCoord` object, which gives the pixel a color read through a
     /// pushed texture fetches (`texture_fetches`).
     pub fetch_coord: Option<usize>,
+    /// The stage interface's `Layer` input, which an arrayed fetch of the amplification draws
+    /// variant (`LoweringInputs::amplification_draws`) reads the layer of its pixel's texel from;
+    /// none reads layer 0.
+    pub fetch_layer: Option<usize>,
     /// The stage interface's `SampleId` object, at which a function compiled for a multisampled
     /// pipeline (`LoweringInputs::multisampled`) reads each color it fetches: Metal runs such a
     /// function once per covered sample and reads its own sample.

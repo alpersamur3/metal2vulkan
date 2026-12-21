@@ -72,6 +72,8 @@ options:
   --depth-format FORMAT    the depth attachment's pixel format
   --stencil-format FORMAT  the stencil attachment's pixel format
   --raster-samples N       the render pipeline's sample count (default: 1)
+  --amplification-draws layered[,viewports]
+                           compile as the per-amplification-draw variant (count compiled as 1)
   --vertex-amplification-count N
                            the render pipeline's maximum vertex amplification count (default: 1)
   --timeout-ms N           the compile's deadline (default: 20000)
@@ -130,6 +132,8 @@ struct Args {
     stencil_format: Option<PixelFormat>,
     raster_samples: Option<u32>,
     vertex_amplification_count: Option<u32>,
+    /// `--amplification-draws layered[,viewports]`: the per-amplification-draw variant.
+    amplification_draws: Option<(bool, bool)>,
     timeout: Option<Duration>,
     emit_meta: Option<String>,
     spirv_val: bool,
@@ -418,10 +422,16 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
                     (descriptor.vertex_returns_value(&budget, &entries)).map_err(refusal)?;
                 descriptor.rasterization_enabled = returns;
             }
-            device
-                .compile_render_pipeline(&descriptor, &budget)
-                .map(|p| Compiled::Render(Box::new(p)))
-                .map_err(refusal)
+            match args.amplification_draws {
+                Some((layered, viewports)) => device.compile_render_pipeline_amplified(
+                    &descriptor,
+                    &budget,
+                    metal2vulkan::pipeline::AmplificationDraws::new(layered, viewports),
+                ),
+                None => device.compile_render_pipeline(&descriptor, &budget),
+            }
+            .map(|p| Compiled::Render(Box::new(p)))
+            .map_err(refusal)
         }
         FunctionStage::Fragment => Err(Failure::new(format!(
             "{} is a fragment function, which compiles in a render pipeline: name its vertex \
@@ -792,6 +802,13 @@ fn parse_args(args: &[String]) -> Args {
                         .parse()
                         .unwrap_or_else(|_| fail("--raster-samples requires a sample count")),
                 );
+            }
+            "--amplification-draws" => {
+                let text = value();
+                parsed.amplification_draws = Some((
+                    text.split(',').any(|w| w == "layered"),
+                    text.split(',').any(|w| w == "viewports"),
+                ));
             }
             "--vertex-amplification-count" => {
                 parsed.vertex_amplification_count = Some(

@@ -226,6 +226,9 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
         let texels = class.sampled_type;
         cx.push.insert(PushField::FetchedColor { color, texels });
         cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
+        if class.arrayed && cx.inputs.amplification_draws.is_some() {
+            cx.families.fragment.fetch_layer = Some(stage_io::fetch_layer(cx)?);
+        }
         cx.facts.insert(RuntimeFact::FramebufferFetch { color });
     }
     // Read in place where the render pass takes the color as its input attachment: a 2D
