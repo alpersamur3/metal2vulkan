@@ -1229,9 +1229,16 @@ impl Pass {
                             MultisampleDepthResolveFilter::Min => vk::ResolveModeFlags::MIN,
                             MultisampleDepthResolveFilter::Max => vk::ResolveModeFlags::MAX,
                         };
-                        if !core.resolve_modes.depth.contains(mode) {
+                        // A filter the device lacks resolves by sample 0, once said (kit 28): Metal's
+                        // depth after the resolve differs where the samples differ.
+                        let mode = if core.resolve_modes.depth.contains(mode) {
+                            mode
+                        } else if core.resolve_modes.depth.contains(vk::ResolveModeFlags::SAMPLE_ZERO) {
+                            resolve_filter_fallback("depth");
+                            vk::ResolveModeFlags::SAMPLE_ZERO
+                        } else {
                             return Err(gap(RenderPassKind::ResolveFilter));
-                        }
+                        };
                         let into = ResolveInto {
                             texture: into,
                             level: z.resolve_level,
@@ -1288,7 +1295,8 @@ impl Pass {
                                 vk::ResolveModeFlags::SAMPLE_ZERO
                             }
                             MultisampleStencilResolveFilter::DepthResolvedSample => {
-                                return Err(gap(RenderPassKind::ResolveFilter))
+                                resolve_filter_fallback("stencil");
+                                vk::ResolveModeFlags::SAMPLE_ZERO
                             }
                         };
                         if !core.resolve_modes.stencil.contains(mode) {
@@ -1321,6 +1329,22 @@ impl Pass {
             }
             None => None,
         };
+        let (mut depth, mut stencil) = (depth, stencil);
+        // One view's two aspects resolve by one mode where the device pairs no two (kit 28): both by sample 0.
+        if let (Some(Target { resolve: Some(d), .. }), Some(Target { resolve: Some(s), .. })) =
+            (&mut depth, &mut stencil)
+        {
+            let modes = &core.resolve_modes;
+            if d.mode != s.mode
+                && !modes.independent
+                && modes.depth.contains(vk::ResolveModeFlags::SAMPLE_ZERO)
+                && modes.stencil.contains(vk::ResolveModeFlags::SAMPLE_ZERO)
+            {
+                resolve_filter_fallback("depth+stencil pairing");
+                d.mode = vk::ResolveModeFlags::SAMPLE_ZERO;
+                s.mode = vk::ResolveModeFlags::SAMPLE_ZERO;
+            }
+        }
         if let (Some(depth), Some(stencil)) = (&depth, &stencil) {
             if depth.attachment.view != stencil.attachment.view {
                 return Err(gap(RenderPassKind::DepthStencilViews));
@@ -1789,5 +1813,17 @@ pub(crate) fn clear_color(
             })
         }
         _ => None,
+    }
+}
+
+/// A depth or stencil resolve filter the device's modes do not offer resolves by sample 0: said once per kind.
+fn resolve_filter_fallback(what: &str) {
+    use std::sync::Mutex;
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    if let Ok(mut said) = SAID.lock() {
+        if !said.iter().any(|w| w == what) {
+            said.push(what.to_owned());
+            eprintln!("metal2vulkan-runtime: {what} resolve filter falls back to sample 0");
+        }
     }
 }

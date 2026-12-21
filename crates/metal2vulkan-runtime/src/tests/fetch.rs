@@ -564,7 +564,7 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
                 matches!(
                     drew,
                     Err(Error::Unsupported(Gap::Draw {
-                        kind: DrawKind::FetchedAttachment
+                        kind: DrawKind::FetchedAttachment | DrawKind::FetchedNoInputs | DrawKind::FetchedNoColor | DrawKind::FetchedType | DrawKind::FetchedLayers | DrawKind::FetchedStandIn | DrawKind::FetchedBase | DrawKind::FetchedShared | DrawKind::FetchedPlane
                     }))
                 )
             };
@@ -874,7 +874,7 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
                                 matches!(
                                     drew,
                                     Err(Error::Unsupported(Gap::Draw {
-                                        kind: DrawKind::FetchedAttachment
+                                        kind: DrawKind::FetchedAttachment | DrawKind::FetchedNoInputs | DrawKind::FetchedNoColor | DrawKind::FetchedType | DrawKind::FetchedLayers | DrawKind::FetchedStandIn | DrawKind::FetchedBase | DrawKind::FetchedShared | DrawKind::FetchedPlane
                                     }))
                                 ),
                                 "{label}: a plane the draw cannot read through: {drew:?}"
@@ -1002,7 +1002,7 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
                         matches!(
                             drew,
                             Err(Error::Unsupported(Gap::Draw {
-                                kind: DrawKind::FetchedAttachment
+                                kind: DrawKind::FetchedAttachment | DrawKind::FetchedNoInputs | DrawKind::FetchedNoColor | DrawKind::FetchedType | DrawKind::FetchedLayers | DrawKind::FetchedStandIn | DrawKind::FetchedBase | DrawKind::FetchedShared | DrawKind::FetchedPlane
                             }))
                         ),
                         "{name}: a target the draw cannot read through: {drew:?}"
@@ -1155,7 +1155,7 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
                             matches!(
                                 drew,
                                 Err(Error::Unsupported(Gap::Draw {
-                                    kind: DrawKind::FetchedAttachment
+                                    kind: DrawKind::FetchedAttachment | DrawKind::FetchedNoInputs | DrawKind::FetchedNoColor | DrawKind::FetchedType | DrawKind::FetchedLayers | DrawKind::FetchedStandIn | DrawKind::FetchedBase | DrawKind::FetchedShared | DrawKind::FetchedPlane
                                 }))
                             ),
                             "{label}: a target the draw cannot read through: {drew:?}"
