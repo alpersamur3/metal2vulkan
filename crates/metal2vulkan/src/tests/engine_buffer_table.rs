@@ -25,6 +25,7 @@ use crate::pipeline::testing::{
     compile, link_and_validate, llvm_assemble, profile, typed_module, AssembleError,
 };
 use crate::spirv::interp::{run, Buffer, Config, Resources};
+use crate::spirv::testing::committed_profiles;
 
 const HEADER: &str = "target datalayout = \"e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32\"\ntarget triple = \"air64_v28-apple-macosx26.0.0\"\n\n";
 
@@ -552,5 +553,79 @@ fn a_phi_member_with_a_null_private_pointer_is_refused() {
                 .unwrap_or_else(|e| panic!("{what} {input}: {e:?}"));
             assert_eq!(word(&out.buffers[0], 4), n, "{what} {input}");
         }
+    }
+}
+
+/// A fragment function that merges two `{ i32, ptr addrspace(1) }` aggregates whose `i32` differs
+/// by branch and extracts the `i32` alone; `params` follow the position, and `left` and `right`
+/// are the pointer each branch inserts.
+fn merged_pointer_fragment(
+    name: &str,
+    params: &str,
+    args: &str,
+    left: &str,
+    right: &str,
+) -> String {
+    format!(
+        "{HEADER}define <4 x float> @{name}(<4 x float> %pos{params}) {{\nentry:\n\
+         \x20 %x = extractelement <4 x float> %pos, i64 0\n  %c = fcmp ogt float %x, 8.000000e+00\n\
+         \x20 br i1 %c, label %a, label %b\n\
+         a:\n  %a0 = insertvalue {{ i32, ptr addrspace(1) }} poison, i32 1, 0\n  %a1 = insertvalue {{ i32, ptr addrspace(1) }} %a0, ptr addrspace(1) {left}, 1\n  br label %m\n\
+         b:\n  %b0 = insertvalue {{ i32, ptr addrspace(1) }} poison, i32 2, 0\n  %b1 = insertvalue {{ i32, ptr addrspace(1) }} %b0, ptr addrspace(1) {right}, 1\n  br label %m\n\
+         m:\n  %s = phi {{ i32, ptr addrspace(1) }} [ %a1, %a ], [ %b1, %b ]\n\
+         \x20 %n = extractvalue {{ i32, ptr addrspace(1) }} %s, 0\n  %f = uitofp i32 %n to float\n\
+         \x20 %r = insertelement <4 x float> %pos, float %f, i64 0\n  ret <4 x float> %r\n}}\n\n\
+         !air.fragment = !{{!0}}\n!air.version = !{{!7}}\n!air.language_version = !{{!8}}\n\
+         !0 = !{{ptr @{name}, !1, !3}}\n!1 = !{{!2}}\n!2 = !{{!\"air.render_target\", i32 0, i32 0, !\"air.arg_type_name\", !\"float4\"}}\n\
+         !3 = !{{!4{refs}}}\n\
+         !4 = !{{i32 0, !\"air.position\", !\"air.center\", !\"air.no_perspective\", !\"air.arg_type_name\", !\"float4\", !\"air.arg_name\", !\"position\"}}\n\
+         {args}!7 = !{{i32 2, i32 8, i32 0}}\n!8 = !{{!\"Metal\", i32 4, i32 0, i32 0}}\n",
+        refs = if args.is_empty() { "" } else { ", !5, !6" },
+    )
+}
+
+/// A phi member that is a poison pointer on every edge (a union's texture member no branch sets)
+/// has no representation to take and is never read: the phi is made, on every committed profile.
+#[test]
+fn a_phi_member_that_is_poison_on_every_edge_compiles() {
+    let text = merged_pointer_fragment("member_poison", "", "", "poison", "poison");
+    let Some(bc) = assemble_text("member_poison", &text) else {
+        return;
+    };
+    for (stem, p) in committed_profiles().expect("profiles") {
+        let a = compile(&bc, "member_poison", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
+        link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{stem}: L3: {e}"));
+    }
+}
+
+/// A phi member with two representations, a texture's handle on one edge and a buffer's pointer on
+/// the other, is still refused as not implemented.
+#[test]
+fn a_phi_member_of_two_representations_is_refused() {
+    let args = "!5 = !{i32 1, !\"air.texture\", !\"air.location_index\", i32 0, i32 1, !\"air.sample\", !\"air.arg_type_name\", !\"texture2d<float, sample>\", !\"air.arg_name\", !\"t\"}\n\
+                !6 = !{i32 2, !\"air.buffer\", !\"air.location_index\", i32 0, i32 1, !\"air.read\", !\"air.address_space\", i32 1, !\"air.arg_type_size\", i32 4, !\"air.arg_type_align_size\", i32 4, !\"air.arg_type_name\", !\"uint\", !\"air.arg_name\", !\"buf\"}\n";
+    let merged = |name: &str, left: &str, right: &str| {
+        let params = ", ptr addrspace(1) %t, ptr addrspace(1) %buf";
+        assemble_text(
+            name,
+            &merged_pointer_fragment(name, params, args, left, right),
+        )
+    };
+    let (Some(mixed), Some(same)) = (
+        merged("member_mixed", "%t", "%buf"),
+        merged("member_same", "%buf", "%buf"),
+    ) else {
+        return;
+    };
+    for (stem, p) in committed_profiles().expect("profiles") {
+        match compile(&mixed, "member_mixed", &p) {
+            Err(Error::Unsupported(u)) => {
+                assert_eq!(u.feature, Feature::Lowering(LowerFamily::Arith), "{stem}");
+                assert_eq!(u.needs, Needs::NotImplemented, "{stem}");
+            }
+            other => panic!("{stem}: expected a refusal, got {:?}", other.map(|_| ())),
+        }
+        // The same function with one buffer on both edges compiles: the mix is what is refused.
+        compile(&same, "member_same", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
     }
 }

@@ -10,14 +10,19 @@
 //!   read Metal's source alpha (`One` or `SourceAlpha` over `OneMinusSourceAlpha`) reads a second
 //!   output of copies of it (`StageIo::rotated_factors`, an output of index 1 the function's
 //!   last shuffle fills) through Vulkan's `SRC1` factors where the device blends dual-source and
-//!   the function writes no more attachments than its dual-source limit, else names the feature
-//!   or the limit; one no Vulkan factor gives is refused on every device
+//!   the device's dual-source limit allows its attachment (the writes of other colors past the
+//!   limit stored nowhere), else names the feature or the limit; one no Vulkan factor gives is
+//!   refused on every device
 //!   (`NotImplemented(FramebufferFetch)`: the function's own blend over an ordered read of the
 //!   texel is not built); alpha to coverage over the image is refused `NotImplemented(Format)` at
 //!   the attachment;
 //! - a blend not exact by construction records `PrecisionNote::RotatedBlendRounding`.
 //!
-//! No GPU is used. `llvm-as` assembles the fixture; a missing tool skips visibly.
+//!
+//! A second fixture, inline here, writes three attachments beside a `BGRA10_XR` blend that needs
+//! a second output (the shape of Core Animation's path blit).
+//!
+//! No GPU is used. `llvm-as` assembles the fixtures; a missing tool skips visibly.
 
 use crate::budget::Budget;
 use crate::device::requirements::{VkFeature, VkLimit};
@@ -264,11 +269,32 @@ fn argb8_attachments_take_the_output_mask_and_blend_rotated() {
                 Err(Error::Unsupported(u)) if u.needs != Needs::NotImplemented => {}
                 Err(e) => panic!("{stem}: {c:?}: {e}"),
             }
-            // Beside a second attachment the function writes: within the dual-source limit only.
+            // Beside a second attachment the function writes: at or past the dual-source limit,
+            // color 2 is stored nowhere, and color 0 keeps its second-output blend. A device with
+            // no attachment within the limit refuses.
             let max = dev.profile().limits().max_fragment_dual_src_attachments;
             match compile(c, true) {
-                Ok(_) => assert!(dual && max >= 2, "{stem}"),
-                Err(Error::Unsupported(u)) if dual && max < 2 => {
+                Ok(p) => {
+                    assert!(dual && max >= 1, "{stem}");
+                    let blend = p.graphics.color_attachments[0].and_then(|s| s.blend);
+                    assert!(blend.is_some_and(|b| b.reads_second_output()), "{stem}");
+                    assert!(second_output(&p) && rotates(&p), "{stem}: {c:?}");
+                    let state = p.graphics.color_attachments[2].expect("color 2");
+                    if max <= 2 {
+                        assert!(state.write_mask.is_empty(), "{stem}: {c:?}");
+                        assert!(state.blend.is_none(), "{stem}: {c:?}");
+                    } else {
+                        assert_eq!(
+                            state.write_mask,
+                            vk::ColorComponentFlags::R
+                                | vk::ColorComponentFlags::G
+                                | vk::ColorComponentFlags::B
+                                | vk::ColorComponentFlags::A,
+                            "{stem}: {c:?}"
+                        );
+                    }
+                }
+                Err(Error::Unsupported(u)) if dual && max == 0 => {
                     assert_eq!(u.feature, Feature::DualSourceBlending, "{stem}");
                     assert_eq!(
                         u.needs,
@@ -328,4 +354,183 @@ fn argb8_attachments_take_the_output_mask_and_blend_rotated() {
         }
     }
     assert!(checked > 0);
+}
+
+/// A vertex function and a fragment function that writes colors 0 (`float4`), 1 (`float4`) and 2
+/// (`float`).
+const THREE_TARGETS: &str = r#"target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v28-apple-macosx26.0.0"
+
+define <4 x float> @three_targets_vertex(i32 %vid) {
+  %x = uitofp i32 %vid to float
+  %p = insertelement <4 x float> <float 0.000000e+00, float 0.000000e+00, float 0.000000e+00, float 1.000000e+00>, float %x, i64 0
+  ret <4 x float> %p
+}
+
+define <{ <4 x float>, <4 x float>, float }> @three_targets_fragment(<4 x float> %pos) {
+  %color = fmul <4 x float> %pos, splat (float 1.250000e-01)
+  %side = fadd <4 x float> %pos, splat (float 5.000000e-01)
+  %depth = extractelement <4 x float> %pos, i64 1
+  %a = insertvalue <{ <4 x float>, <4 x float>, float }> undef, <4 x float> %color, 0
+  %b = insertvalue <{ <4 x float>, <4 x float>, float }> %a, <4 x float> %side, 1
+  %c = insertvalue <{ <4 x float>, <4 x float>, float }> %b, float %depth, 2
+  ret <{ <4 x float>, <4 x float>, float }> %c
+}
+
+!air.vertex = !{!0}
+!air.fragment = !{!4}
+!air.version = !{!12}
+!air.language_version = !{!13}
+!0 = !{ptr @three_targets_vertex, !1, !2}
+!1 = !{!10}
+!2 = !{!3}
+!3 = !{i32 0, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"vid"}
+!4 = !{ptr @three_targets_fragment, !5, !9}
+!5 = !{!6, !7, !8}
+!6 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"color"}
+!7 = !{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"side"}
+!8 = !{!"air.render_target", i32 2, i32 0, !"air.arg_type_name", !"float", !"air.arg_name", !"depth"}
+!9 = !{!11}
+!10 = !{!"air.position", !"air.arg_type_name", !"float4", !"air.arg_name", !"position"}
+!11 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"position"}
+!12 = !{i32 2, i32 8, i32 0}
+!13 = !{!"Metal", i32 4, i32 0, i32 0}
+"#;
+
+/// The bitcode of [`THREE_TARGETS`]; `None` (skipped) without `llvm-as`.
+fn three_targets() -> Option<Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!("m2v-three-targets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let ll = dir.join("three_targets.ll");
+    std::fs::write(&ll, THREE_TARGETS).expect("write");
+    let r = llvm_assemble(&ll);
+    let _ = std::fs::remove_dir_all(&dir);
+    match r {
+        Ok(b) => Some(b),
+        Err(AssembleError::Missing(why)) => {
+            eprintln!("SKIPPED: {why}");
+            None
+        }
+        Err(AssembleError::Rejected(why)) => panic!("llvm-as rejected three_targets: {why}"),
+    }
+}
+
+/// The description of committed profile `stem`.
+fn description(stem: &str) -> DeviceDescription {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../metal2vulkan-validation/profiles")
+        .join(format!("{stem}.json"));
+    let text = std::fs::read_to_string(path).expect("read profile");
+    DeviceDescription::from_khronos_json(&text, None).expect("profile parses")
+}
+
+/// The locations the fragment module decorates: its outputs', as it has no varying input.
+fn fragment_locations(pipeline: &RenderPipeline) -> Vec<u32> {
+    fragment_instructions(pipeline, crate::spv::Op::Decorate)
+        .iter()
+        .filter(|d| d.get(1) == Some(&(crate::spv::Decoration::Location as u32)))
+        .filter_map(|d| d.get(2).copied())
+        .collect()
+}
+
+/// Color 0 `BGRA10_XR` under premultiplied source-over (a second output lowering adds), color 1
+/// `RGBA16Float` written nowhere by its mask, color 2 `R32Float` masked red, unblended: made
+/// wherever the device blends dual-source with an attachment within its limit, the colors at or
+/// past that limit stored nowhere, and never refused for a limit of three.
+#[test]
+fn a_rotated_blend_beside_colors_past_the_dual_source_limit_is_made() {
+    let Some(bc) = three_targets() else {
+        return;
+    };
+    let lib = Library::from_air(&bc).expect("library");
+    let function = |name: &str| {
+        StageSource::Function(FunctionDescriptor::new(
+            lib.function(name).expect("function"),
+        ))
+    };
+    let mut d = RenderPipelineDescriptor::new(function("three_targets_vertex"));
+    d.fragment = Some(function("three_targets_fragment"));
+    let mut blit = ColorAttachmentDescriptor::new(PixelFormat::BGRA10XR);
+    blit.blending_enabled = true;
+    blit.source_rgb_blend_factor = BlendFactor::One;
+    blit.source_alpha_blend_factor = BlendFactor::One;
+    blit.destination_rgb_blend_factor = BlendFactor::OneMinusSourceAlpha;
+    blit.destination_alpha_blend_factor = BlendFactor::OneMinusSourceAlpha;
+    d.color_attachments[0] = Some(blit);
+    let mut side = ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float);
+    side.write_mask = ColorWriteMask::NONE;
+    d.color_attachments[1] = Some(side);
+    let mut depth = ColorAttachmentDescriptor::new(PixelFormat::R32Float);
+    depth.write_mask = ColorWriteMask::RED;
+    d.color_attachments[2] = Some(depth);
+
+    // Devices that made it, by how many of the three colors their limit leaves out.
+    let (mut within, mut past) = (0, 0);
+    // No committed profile has a limit of three or more: one raised to four stores color 2.
+    let mut roomy = description("gate-lavapipe");
+    roomy.limits.max_fragment_dual_src_attachments = 4;
+    let roomy = Device::from_queries(roomy).expect("device derives");
+    let roomy = ("gate-lavapipe, limit 4".to_owned(), roomy);
+    for (stem, dev) in devices().into_iter().chain([roomy]) {
+        let dual = dev.profile().fragment().dual_src_blend;
+        let max = dev.profile().limits().max_fragment_dual_src_attachments;
+        match dev.compile_render_pipeline(&d, &Budget::standard()) {
+            Ok(p) => {
+                assert!(dual && max >= 1, "{stem}");
+                let states: Vec<_> = (0..3)
+                    .map(|i| p.graphics.color_attachments[i].expect("attachment"))
+                    .collect();
+                assert!(
+                    states[0].blend.is_some_and(|b| b.reads_second_output()),
+                    "{stem}"
+                );
+                assert!(!states[0].write_mask.is_empty(), "{stem}");
+                assert!(second_output(&p), "{stem}");
+                assert!(states[1].write_mask.is_empty(), "{stem}");
+                let stored = match max {
+                    0..=2 => vk::ColorComponentFlags::empty(),
+                    _ => vk::ColorComponentFlags::R,
+                };
+                assert_eq!(states[2].write_mask, stored, "{stem}");
+                assert!(states[2].blend.is_none(), "{stem}");
+                for (i, state) in states.iter().enumerate().skip(max as usize) {
+                    assert!(
+                        state.write_mask.is_empty() && state.blend.is_none(),
+                        "{stem}: color {i}"
+                    );
+                }
+                let locations = fragment_locations(&p);
+                assert!(locations.contains(&0), "{stem}: {locations:?}");
+                assert!(
+                    locations.iter().all(|&l| l < max),
+                    "{stem}: {locations:?} past {max}"
+                );
+                if max < 3 {
+                    past += 1;
+                } else {
+                    within += 1;
+                }
+            }
+            Err(Error::Unsupported(u)) if u.needs != Needs::NotImplemented => {
+                // Never for the dual-source limit of the colors the function writes.
+                let limit = matches!(&u.needs, Needs::AnyOf(any) if any.iter().flatten().any(|c| {
+                    matches!(c, Capability::Limit {
+                        limit: VkLimit::MaxFragmentDualSrcAttachments,
+                        required,
+                        ..
+                    } if *required > 1)
+                }));
+                assert!(!limit, "{stem}: {u:?}");
+                if dual && max >= 1 {
+                    // A device without the image `BGRA10_XR` is held in.
+                    assert_eq!(u.feature, Feature::Format, "{stem}: {u:?}");
+                    eprintln!("{stem}: {u}");
+                } else if !dual {
+                    assert_eq!(u.feature, Feature::DualSourceBlending, "{stem}: {u:?}");
+                }
+            }
+            Err(e) => panic!("{stem}: {e}"),
+        }
+    }
+    assert!(past > 0 && within > 0, "{past} past, {within} within");
 }

@@ -2548,6 +2548,35 @@ pub(crate) fn dual_overflow_colors(spec: &air::Entry, max_dual: u32) -> BTreeSet
     written.into_iter().filter(|&a| a >= max_dual).collect()
 }
 
+/// The colors past the device's dual-source limit that a fragment entry writes beside a second
+/// output lowering adds for a blend (`rotated_factors`, of an attachment the entry writes): as
+/// [`dual_overflow_colors`]'s, whose second output is the function's own, they are stored nowhere.
+/// A device without dual-source blending (a limit of 0) is refused by its feature instead.
+/// Core Animation's `path_blit_frag_lph` blends `BGRA10_XR` color 0 and writes colors 1 and 2.
+fn rotated_overflow_colors(
+    spec: &air::Entry,
+    factors: &BTreeMap<u32, [crate::pipeline::lower_inputs::FactorLane; 4]>,
+    max_dual: u32,
+) -> BTreeSet<u32> {
+    let written: BTreeSet<u32> = spec
+        .ep
+        .outputs
+        .iter()
+        .filter_map(|o| match o.role {
+            OutputRole::RenderTarget {
+                attachment: AbiInt::Const(a),
+                index: 0,
+                ..
+            } => Some(a),
+            _ => None,
+        })
+        .collect();
+    if max_dual == 0 || !factors.keys().any(|a| written.contains(a)) {
+        return BTreeSet::new();
+    }
+    written.into_iter().filter(|&a| a >= max_dual).collect()
+}
+
 /// The colors the specialized fragment entry `spec` reads through a `[[color(n)]]` input of a
 /// constant index that a render pipeline whose color attachments are `colors` has no attachment
 /// for (`LoweringInputs::unattached_reads`).
@@ -2764,6 +2793,9 @@ fn lower_inputs(
                     d.alpha_to_coverage,
                     p.fields().limits.max_fragment_dual_src_attachments,
                 );
+            let max_dual = p.fields().limits.max_fragment_dual_src_attachments;
+            let past = rotated_overflow_colors(spec, &out.rotated_factors, max_dual);
+            out.unattached_colors.extend(past);
             out.unattached_reads = unattached_colors_read(spec, d.color_attachments);
             let read = raw_indices_read(spec);
             out.viewport_index_varying = written.viewport && read.viewport;

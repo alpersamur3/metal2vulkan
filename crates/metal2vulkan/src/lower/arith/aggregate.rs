@@ -413,10 +413,12 @@ fn member_type(
 /// The representation of pointer member `path` (of AIR type `ty`) of member-wise phi `phi`: the
 /// one every value that can reach it has, through the incoming aggregates' insertion chains and
 /// the member-wise phis they come from. A null or undefined pointer takes any representation
-/// ([`Build::Zero`]); a member only they reach, and two representations, are not implemented.
-/// An intersection's primitive-data pointer has no value: the member carries zeros for it, which
-/// nothing reads (its extraction is the ray tracing family's, which reads none), and a member only
-/// primitive-data and null pointers reach is a narrow fat pointer that is always zero.
+/// ([`Build::Zero`]); two representations are not implemented. An intersection's primitive-data
+/// pointer has no value: the member carries zeros for it, which nothing reads (its extraction is
+/// the ray tracing family's, which reads none). A member only primitive-data, null and undefined
+/// pointers reach (the texture members of a union whose other members the branches set, as
+/// SystemEnvironments' `ark_skydomeAnimated_Fragment` merges) is a narrow fat pointer that is
+/// always zero; an extraction of one in another representation is refused at the extraction.
 fn pointer_member(
     cx: &SelectCx<'_>,
     phi: InstId,
@@ -427,7 +429,6 @@ fn pointer_member(
     let mut seen: HashSet<(InstId, Vec<u32>)> = HashSet::new();
     let mut work: Vec<(InstId, Vec<u32>)> = vec![(phi, path.to_vec())];
     let mut found: Option<DemoteTy> = None;
-    let mut valueless = false;
     let mut steps = 0usize;
     while let Some((p, path)) = work.pop() {
         m.tick(1)?;
@@ -443,7 +444,7 @@ fn pointer_member(
         };
         for (v, _) in incoming.iter() {
             match member(cx, *v, &path) {
-                Some(Member::Value(x)) if raytracing::is_primitive_data(cx, x) => valueless = true,
+                Some(Member::Value(x)) if raytracing::is_primitive_data(cx, x) => {}
                 Some(Member::Value(x)) => {
                     let d = cx.lowered_repr(x, ty)?;
                     if found.as_ref().is_some_and(|f| *f != d) {
@@ -457,9 +458,7 @@ fn pointer_member(
             }
         }
     }
-    found
-        .or(valueless.then_some(DemoteTy::FatPtr))
-        .ok_or_else(not_lowered)
+    Ok(found.unwrap_or(DemoteTy::FatPtr))
 }
 
 /// Plan every member-wise phi of the body before its instructions are selected (so a use in any
