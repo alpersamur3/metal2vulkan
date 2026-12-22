@@ -1516,6 +1516,19 @@ impl RenderCommandEncoder {
         (self.command_buffer).bound(state.inner.tag.load(Relaxed), true);
         let compiled = &state.inner.compiled;
         self.renders_into = compiled.renders_into(&self.pass);
+        if !self.renders_into {
+            let building = (self.building.as_ref())
+                .expect("an encoder holds its command buffer's recording until it ends");
+            if let Some(made) = state.beside_imageblock(&building.device, &self.pass) {
+                let drawn = made.as_ref().unwrap_or(state);
+                self.renders_into = made.is_ok();
+                // SAFETY: the encoder holds the borrow, and it ends before its command buffer
+                // commits.
+                let lent = unsafe { self.building().lend_render_pipeline(drawn) };
+                self.set_base(lent);
+                return made.map(drop);
+            }
+        }
         let lacked = match self.renders_into {
             true => Some(0),
             false => compiled.lacked_past(&self.pass),

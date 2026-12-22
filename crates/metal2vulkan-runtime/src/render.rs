@@ -1220,6 +1220,16 @@ impl crate::Device {
         sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
     ) -> Result<RenderPipelineState, Error> {
         refuse(descriptor)?;
+        // A fragment function's explicit imageblock is held in color words: the attachments of
+        // those, which a pass of such pipelines has too.
+        let imageblock = metal2vulkan::pipeline::fragment_imageblock_attachments(descriptor)
+            .map_err(Error::translation)?
+            .map(|colors| {
+                let mut descriptor = descriptor.clone();
+                descriptor.color_attachments = colors;
+                descriptor
+            });
+        let descriptor = imageblock.as_ref().unwrap_or(descriptor);
         let core = self.core();
         let key = KernelKey {
             pipeline: core.translator.queried_render_descriptor_key(descriptor),
@@ -3374,6 +3384,71 @@ impl RenderPipelineState {
             true => Ok(state),
             false => Err(refused()),
         }
+    }
+
+    /// Whether the state's attachments hold an explicit imageblock's words, which its draws need
+    /// the pass to have: what a consumer that makes the pass gives them by.
+    pub fn holds_imageblock_words(&self) -> bool {
+        use metal2vulkan::pipeline::{
+            IMAGEBLOCK_COLORS as COLORS, IMAGEBLOCK_FIRST_COLOR as FIRST_COLOR,
+        };
+        self.inner.descriptor.as_ref().is_some_and(|d| {
+            (FIRST_COLOR..FIRST_COLOR + COLORS).all(|at| {
+                d.color_attachments[at as usize]
+                    .as_ref()
+                    .is_some_and(|c| c.pixel_format == crate::PixelFormat::RGBA32Uint)
+            })
+        })
+    }
+
+    /// This state with the imageblock's color words added to its attachments, written nowhere,
+    /// where `pass` has them and it names none there: a state whose fragment function has no
+    /// imageblock, drawn in a pass of an imageblock, leaves it as it was, as Metal's does.
+    /// `None` where that is not what keeps the state from rendering into `pass`.
+    pub(crate) fn beside_imageblock(
+        &self,
+        device: &crate::Device,
+        pass: &Pass,
+    ) -> Option<Result<RenderPipelineState, Error>> {
+        use metal2vulkan::pipeline::{
+            IMAGEBLOCK_COLORS as COLORS, IMAGEBLOCK_FIRST_COLOR as FIRST_COLOR,
+        };
+        let mut descriptor = self.inner.descriptor.clone()?;
+        let mut added = false;
+        for at in (FIRST_COLOR..FIRST_COLOR + COLORS).map(|at| at as usize) {
+            let words = pass.colors.get(at).and_then(Option::as_ref).is_some_and(|t| {
+                t.attachment.format == ash::vk::Format::R32G32B32A32_UINT
+            });
+            if words && descriptor.color_attachments[at].is_none() {
+                let mut color = metal2vulkan::pipeline::ColorAttachmentDescriptor::new(
+                    crate::PixelFormat::RGBA32Uint,
+                );
+                color.write_mask = metal2vulkan::metal::ColorWriteMask::NONE;
+                descriptor.color_attachments[at] = Some(color);
+                added = true;
+            }
+        }
+        if !added {
+            return None;
+        }
+        let refused = || {
+            Error::Unsupported(Gap::Draw {
+                kind: crate::DrawKind::AttachmentFormats,
+            })
+        };
+        let numbered = (&self.inner.compiled.numbered, &self.inner.numbered.ids);
+        let state = device.render_pipeline_state(
+            &descriptor,
+            (0, 0, [0; 2], Chroma::default(), true),
+            |samplers| match samplers == numbered.0.as_slice() {
+                true => Ok(numbered.1.clone()),
+                false => Err(refused()),
+            },
+        );
+        Some(state.and_then(|state| match state.inner.compiled.renders_into(pass) {
+            true => Ok(state),
+            false => Err(refused()),
+        }))
     }
 
     /// The state of this state's content for draws under a viewport depth range past `[0, 1]`

@@ -151,8 +151,12 @@ pub use table::FunctionHandle;
 // mechanisms, and the link symbols artifacts, layouts, and plans name.
 pub use compile::api::{CompileReport, RenderPipelineKeys};
 // Translating one entry of a bare module.
+// The color attachments a fragment function's explicit imageblock takes.
+pub use crate::air::canon::fragment_imageblock::{
+    COLORS as IMAGEBLOCK_COLORS, FIRST_COLOR as IMAGEBLOCK_FIRST_COLOR,
+};
 pub use compile::{
-    EntryDescriptor, EntryPlan, EntryRef, LinkedSource, StageEntries, StandaloneModule,
+    fragment_imageblock_attachments, EntryDescriptor, EntryPlan, EntryRef, LinkedSource, StageEntries, StandaloneModule,
     COMPILED_STAGE_WEIGHT,
 };
 pub use facts::{Mechanism, RuntimeFact};

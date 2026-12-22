@@ -128,6 +128,7 @@ mod erase;
 mod fc;
 mod fold;
 mod forward;
+pub mod fragment_imageblock;
 pub mod function_table;
 mod generic;
 mod global_binding;
@@ -850,6 +851,8 @@ pub fn specialize_dynamic(
     ep.params.extend(bound);
     // The built-in parameters the global built-ins' reads became.
     ep.params.extend(global_builtins);
+    // A fragment function's explicit imageblock, as the color words that hold it.
+    fragment_imageblock::expand(&mut parts, func, &mut ep, m)?;
     // A table whose every use devirtualization rewrote is read as a buffer of words.
     let mut function_tables = BTreeSet::new();
     for p in &mut ep.params {

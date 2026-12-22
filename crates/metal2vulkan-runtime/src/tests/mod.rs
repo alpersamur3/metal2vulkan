@@ -56,6 +56,7 @@ mod fault;
 mod feature_enables;
 mod fence;
 mod fetch;
+mod fragment_imageblock;
 mod filter_nest;
 mod first_use_sites;
 mod float_depth;

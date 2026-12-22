@@ -30,18 +30,20 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
 use self::partition::Partition;
-use crate::air::abi::{AbiInt, AirAbi, OutputRole, ParamRole, Stage as AbiStage};
+use crate::air::abi::{
+    AbiInt, AirAbi, ImageblockArg, ImageblockKind, OutputRole, ParamRole, Stage as AbiStage,
+};
 use crate::air::container::{self, LibraryFunction};
 use crate::air::{self, ConstValue, LinkedCode, LinkedModule, LinkedName, SpecRequest};
 use crate::bind::argument_buffer::{self, EntryLayout};
 use crate::bind::{ArgumentBufferLayout, ArgumentLayoutError};
-use crate::budget::{Meter, Spent, SPIRV_WORDS};
+use crate::budget::{Budget, Meter, Spent, SPIRV_WORDS};
 use crate::cache::Hash256;
 use crate::cache::VariantKey;
 use crate::device::DeviceProfile;
 use crate::error::{
-    DescriptorError, DiagName, Error, Feature, InternalError, InternalKind, RuntimeInput,
-    Unsupported,
+    DescriptorError, DiagName, Error, Feature, ImageblockCause, InternalError, InternalKind,
+    RuntimeInput, Unsupported,
 };
 use crate::library::function::FunctionSource;
 use crate::library::{
@@ -56,7 +58,7 @@ use crate::pipeline::compile::key::{DynamicKey, LinkedKey};
 use crate::pipeline::descriptor::{
     ColorAttachmentDescriptor, DynamicLibraries, FunctionDescriptor, LinkedFunction,
     LinkedFunctions, LinkedList, MeshPipelineDescriptor, RenderPipelineDescriptor,
-    VertexDescriptor,
+    StageSource, VertexDescriptor,
 };
 use crate::pipeline::facts::RuntimeFact;
 use crate::pipeline::interface::{SlotInterface, StageInterface};
@@ -617,6 +619,84 @@ pub(crate) fn vertex_push_end(
             },
         )
     })
+}
+
+/// Set to `0`, the render pipelines of fragment functions with an explicit imageblock are refused,
+/// as before the imageblock was held in color attachments.
+const FRAGMENT_IMAGEBLOCK: &str = "METAL2VULKAN_FRAGMENT_IMAGEBLOCK";
+
+/// The color attachments the pipeline of fragment function `fragment` needs for its explicit
+/// imageblock (`air::canon::fragment_imageblock`): `descriptor`'s attachments with the words'
+/// `RGBA32Uint` added, written where the function returns the imageblock and masked off where it
+/// only reads it. `None` where the function has no imageblock, or the attachments are there.
+///
+/// Err: the refusal of the imageblock (`Imageblocks: FragmentData`) where
+/// [`FRAGMENT_IMAGEBLOCK`] is `0`, in a multisampled pipeline (Metal holds the imageblock per
+/// sample, which the words do not), or where the descriptor has an attachment of another format
+/// at a place the words take.
+pub fn fragment_imageblock_attachments(
+    descriptor: &RenderPipelineDescriptor,
+) -> Result<Option<[Option<ColorAttachmentDescriptor>; 8]>, Error> {
+    let Some(StageSource::Function(f)) = &descriptor.fragment else {
+        return Ok(None);
+    };
+    let inputs = LowerInputs::new();
+    let written = guarded(|| {
+        with_request(
+            &f.function,
+            &f.constants,
+            (&f.linked, &f.libraries),
+            InputsFrom::Given(&inputs),
+            |r| {
+                // The role's name among the module's metadata strings, before any decode.
+                let role = b"air.imageblock_data";
+                if !r.bitcode.windows(role.len()).any(|w| w == role) {
+                    return Ok(None);
+                }
+                let mut m = Meter::new(&Budget::standard());
+                let decoded = air::decode(r.bitcode, &mut m)?;
+                let req = spec_request(&decoded, r.entry, r.consts)?;
+                let ep = air::canon::select(&decoded.module, &decoded.abi, &req.entry)?;
+                let data = |a: &ImageblockArg| a.kind == ImageblockKind::Data;
+                let read = ep
+                    .params
+                    .iter()
+                    .any(|p| matches!(&p.role, ParamRole::Imageblock(a) if data(a)));
+                let written = ep
+                    .outputs
+                    .iter()
+                    .any(|o| matches!(&o.role, OutputRole::ImageblockData(a) if data(a)));
+                Ok((read || written).then_some(written))
+            },
+        )
+    })?;
+    let Some(written) = written else {
+        return Ok(None);
+    };
+    let refused = || Error::from(Unsupported::imageblocks(ImageblockCause::FragmentData));
+    if std::env::var(FRAGMENT_IMAGEBLOCK).is_ok_and(|v| v == "0")
+        || descriptor.raster_sample_count > 1
+    {
+        return Err(refused());
+    }
+    let mut colors = descriptor.color_attachments.clone();
+    let mut added = false;
+    for k in 0..air::canon::fragment_imageblock::COLORS {
+        let at = (air::canon::fragment_imageblock::FIRST_COLOR + k) as usize;
+        match &colors[at] {
+            Some(c) if c.pixel_format == crate::metal::PixelFormat::RGBA32Uint => {}
+            Some(_) => return Err(refused()),
+            None => {
+                let mut c = ColorAttachmentDescriptor::new(crate::metal::PixelFormat::RGBA32Uint);
+                if !written {
+                    c.write_mask = crate::metal::ColorWriteMask::NONE;
+                }
+                colors[at] = Some(c);
+                added = true;
+            }
+        }
+    }
+    Ok(added.then_some(colors))
 }
 
 /// The layout of the argument buffer function `f` takes at buffer `index`, with the function

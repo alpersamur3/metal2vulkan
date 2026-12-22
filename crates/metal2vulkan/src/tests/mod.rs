@@ -84,6 +84,7 @@ mod engine_identity_interlock;
 mod engine_identity_pointers;
 mod engine_identity_render;
 mod engine_identity_spill;
+mod engine_fragment_imageblock;
 mod engine_imageblock;
 mod engine_index_words;
 mod engine_indirect_commands;
