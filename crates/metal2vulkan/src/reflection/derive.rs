@@ -176,6 +176,9 @@ pub(crate) fn specialized_reads(
         .params
         .iter_mut()
         .filter(|p| before.read.contains(&p.param) && !read.contains(&p.param))
+        // A fragment's imageblock argument is used where its code read it: canonicalization
+        // made that read one of color words (`air::canon::fragment_imageblock`).
+        .filter(|p| !matches!(p.role, ParamRole::Imageblock(_)))
     {
         p.unused = true;
     }

@@ -311,6 +311,9 @@ surface! {
         fn heap_sampler_capacity;
         fn heap_unused_while_pending;
         const SECOND_PLANE_SET;
+        const IMAGEBLOCK_COLORS;
+        const IMAGEBLOCK_FIRST_COLOR;
+        fn fragment_imageblock_attachments;
         const OCCUPANCY_BINDING;
         const OCCUPANCY_SAMPLED_WORD_BASE;
         const OCCUPANCY_STORAGE_WORD_BASE;

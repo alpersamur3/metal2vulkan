@@ -27,7 +27,8 @@ use crate::cache::VariantKey;
 use crate::device::requirements::{Requirements, VkExtension, VkFeature, VkLimit};
 use crate::device::{mechanism, Device, DeviceProfile};
 use crate::error::{
-    Attachment, ComputePipelineProblem, DescriptorError, Error, Feature, InternalError,
+    Attachment, ComputePipelineProblem, DescriptorError, Error, Feature, ImageblockCause,
+    InternalError,
     InternalKind, MeshPipelineProblem, MetalAnswer, RuntimeInput, Unsupported,
 };
 use crate::library::{CompiledFunction, FunctionArtifact, FunctionCompileKey};
@@ -807,6 +808,12 @@ impl Device {
         m: &mut Meter,
     ) -> Result<RenderPipeline, Error> {
         crate::pipeline::private_state::check_render(d)?;
+        // An explicit imageblock lives in color attachments the descriptor carries
+        // (`fragment_imageblock_attachments`): without them its reads would be zero and its
+        // writes lost.
+        if crate::pipeline::fragment_imageblock_attachments(d)?.is_some() {
+            return Err(Unsupported::imageblocks(ImageblockCause::FragmentData).into());
+        }
         let p = self.profile();
         // Under OpenGL mode a rasterizing state whose vertex function returns `void` is made as
         // the descriptor with rasterization disabled and no fragment function, decided before

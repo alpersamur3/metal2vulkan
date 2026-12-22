@@ -146,6 +146,10 @@ canon::discard_sink Facts struct(O)
 canon::discard_sink Placement enum(E)
 canon::discard_sink is_non_quad fn
 canon::discard_sink placement fn
+canon fragment_imageblock mod
+canon::fragment_imageblock BYTES const
+canon::fragment_imageblock COLORS const
+canon::fragment_imageblock FIRST_COLOR const
 canon::function_table FIRST_ENTRY_WORD const
 canon::function_table FIRST_FUNCTION_WORD const
 canon::function_table PRESENT_WORD const

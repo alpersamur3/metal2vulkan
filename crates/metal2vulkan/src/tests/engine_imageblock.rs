@@ -493,9 +493,7 @@ fn two_imageblocks_kernel() -> String {
 /// profile: a kernel's explicit imageblock with a data size of 0 (`DataSize`), beside a second
 /// one (`TwoImageblocks`), and an `air.imageblock_data` whose
 /// index operand is 1 (`DataOperands`); a multisample imageblock's operation,
-/// `air.get_imageblock_samples` (`MultisampleOperation`); and the owned fixture's fragment
-/// imageblocks, an `[[imageblock_data]]` input and output of passes of one and four samples
-/// (`FragmentData`).
+/// `air.get_imageblock_samples` (`MultisampleOperation`).
 #[test]
 fn each_imageblock_refusal_names_its_cause() {
     let first_call = "@air.imageblock_data(<2 x i16> %lid, i32 0, i16 0)\n  %x =";
@@ -536,21 +534,6 @@ fn each_imageblock_refusal_names_its_cause() {
                 imageblock_cause(&r).as_deref(),
                 Some(*cause),
                 "{name} on {stem}: {:?}",
-                r.as_ref().map(|_| ())
-            );
-            checked += 1;
-        }
-    }
-    let Some(fragments) = assemble(engine_dir().join("ibs_sample_imageblocks.ll")) else {
-        return;
-    };
-    for entry in ["ibs_write", "ibs_add", "ibs_read", "ibs_write_masked"] {
-        for (stem, p) in committed_profiles().expect("profiles") {
-            let r = typed_module(&fragments, entry, &p);
-            assert_eq!(
-                imageblock_cause(&r).as_deref(),
-                Some("FragmentData"),
-                "{entry} on {stem}: {:?}",
                 r.as_ref().map(|_| ())
             );
             checked += 1;

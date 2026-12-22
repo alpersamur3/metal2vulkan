@@ -66,6 +66,48 @@ fn the_imageblock_functions_translate_and_validate() {
     assert!(ran.len() >= ENTRIES.len(), "{ran:?}");
 }
 
+/// The owned fixtures whose fragment imageblock is the whole struct (no master layout) translate
+/// and validate on every committed profile, as the expectation table states them.
+#[test]
+fn the_owned_fragment_imageblock_fixtures_translate_and_validate() {
+    let fixtures: [(&str, &[&str]); 2] = [
+        (
+            "ibs_sample_imageblocks.ll",
+            &[
+                "ibs_write",
+                "ibs_write_early",
+                "ibs_add",
+                "ibs_add_discard",
+                "ibs_write_masked",
+                "ibs_read",
+            ],
+        ),
+        ("rfs_imageblock_cover.ll", &["cover_masked"]),
+    ];
+    for (fixture, entries) in fixtures {
+        let path = metal2vulkan_devtools::engine_dir().join(fixture);
+        let Some(bc) = assembled(llvm_assemble(&path)) else {
+            return;
+        };
+        for (stem, p) in committed_profiles().expect("profiles") {
+            for entry in entries {
+                let artifact =
+                    compile(&bc, entry, &p).unwrap_or_else(|e| panic!("{stem} {entry}: {e}"));
+                let linked = crate::pipeline::link::link(
+                    &[&artifact],
+                    &crate::pipeline::link::LinkInputs::standalone(),
+                    &p,
+                )
+                .unwrap_or_else(|e| panic!("{stem} {entry}: link: {e}"));
+                let words = crate::pipeline::relocate::relocate(&artifact, &linked.table)
+                    .expect("relocate");
+                crate::spirv::testing::check_words_valid(&words, &artifact.requirements, &p)
+                    .unwrap_or_else(|e| panic!("{stem} {entry}: {e}"));
+            }
+        }
+    }
+}
+
 fn function(library: &Library, name: &str) -> FunctionDescriptor {
     FunctionDescriptor::new(library.function(name).unwrap_or_else(|e| panic!("{name}: {e}")))
 }

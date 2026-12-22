@@ -19,8 +19,8 @@
 use std::collections::HashMap;
 
 use crate::abi::{
-    AbiInt, ArgTypeInfo, EntryPoint, ImageblockKind, OutputBinding, OutputRole, ParamBinding,
-    ParamRole, Stage,
+    AbiInt, ArgTypeInfo, EntryPoint, ImageblockArg, ImageblockKind, OutputBinding, OutputRole,
+    ParamBinding, ParamRole, Stage,
 };
 use crate::budget::Meter;
 use crate::error::{DiagName, Error};
@@ -445,6 +445,20 @@ pub(super) fn expand(
     if inputs.is_empty() && output.is_none() {
         return Ok(());
     }
+    // A view of a master imageblock lays its members by the master's semantics, not by its own
+    // struct's offsets: not expressed here.
+    let view = |a: &ImageblockArg| a.master.is_some();
+    if ep
+        .params
+        .iter()
+        .any(|p| matches!(&p.role, ParamRole::Imageblock(a) if view(a)))
+        || ep
+            .outputs
+            .iter()
+            .any(|o| matches!(&o.role, OutputRole::ImageblockData(a) if view(a)))
+    {
+        return Ok(());
+    }
     // The attachments the words take are the function's to name no other way.
     let taken = |i: &AbiInt| !matches!(i, AbiInt::Const(c) if *c < FIRST_COLOR);
     if ep.params.iter().any(|p| {
@@ -701,11 +715,6 @@ pub(super) fn expand(
         .ok_or_else(|| invariant("entry out of range"))?;
     if let Some(replaced) = f.body.replace(out) {
         replaced.release(m);
-    }
-    for p in &mut ep.params {
-        if built.contains_key(&p.param) {
-            p.unused = true;
-        }
     }
     if !read.is_empty() {
         for k in 0..COLORS {
