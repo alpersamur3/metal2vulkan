@@ -445,6 +445,102 @@ mod on_device {
         });
     }
 
+    /// The mesh pipelines the Galaxy S25 refused at four samples (`bt no MeshDrawBreakers s4
+    /// invalid des~hError }`), with what CoreRE's own resources state: the technique of
+    /// `breakthroughMaskTechniques.rematerialdefinition` (blending off, its constants) against the
+    /// camera graph's main pass (depth and stencil at the camera's samples, here the one format of
+    /// both, as the runtime builds no pipeline of two; color 0 the view's color). The mesh functions write one `half` at color 0, so a color 0 of four channels
+    /// is Metal's pipeline error ("fragment shader color output does not have enough components",
+    /// `DescriptorError::ColorAttachment`), and the breakthrough's own `R16Float` is made. Where
+    /// `METAL2VULKAN_CORERE_METALLIB` names CoreRE's metallib.
+    #[test]
+    fn corere_breakthrough_main_pass_variant_is_refused_as_metal_refuses_it() {
+        let Ok(path) = std::env::var("METAL2VULKAN_CORERE_METALLIB") else {
+            eprintln!("SKIPPED: METAL2VULKAN_CORERE_METALLIB unset");
+            return;
+        };
+        let library =
+            Library::parse(&std::fs::read(path).expect("the metallib")).expect("the library");
+        fn options() -> DeviceOptions {
+            DeviceOptions {
+                described: Some(|_| {
+                    let text = include_str!("../../../metal2vulkan/src/tests/turnip_a830.json");
+                    metal2vulkan::device::DeviceDescription::from_khronos_json(text, None)
+                        .expect("profile parses")
+                }),
+                ..DeviceOptions::default()
+            }
+        }
+        each_device_with("corere main pass", options, |name, _, device| {
+            let first = 2048;
+            device
+                .grant_indices(IndexClass::Sampler, first, 16)
+                .expect("sampler indices");
+            for fragment in [
+                "fsBreakthroughMeshDrawBreakersProgrammableBlending",
+                "fsBreakthroughMeshDrawBreakeesProgrammableBlending",
+            ] {
+                for color in [
+                    PixelFormat::R16Float,
+                    PixelFormat::BGRA8Unorm,
+                    PixelFormat::BGRA8UnormSRGB,
+                    PixelFormat::RGBA16Float,
+                ] {
+                    let function = |n: &str| {
+                        let mut fd =
+                            FunctionDescriptor::new(library.function(n).expect("the function"));
+                        for (index, value) in [(35, false), (89, true), (165, true), (166, true)] {
+                            fd.constants.by_index.insert(
+                                index,
+                                FunctionConstantValue::new(DataType::Bool, vec![u8::from(value)]),
+                            );
+                        }
+                        fd.specialized = true;
+                        StageSource::Function(fd)
+                    };
+                    let mut d = RenderPipelineDescriptor::new(function("vsBreakthroughMeshDraw"));
+                    d.fragment = Some(function(fragment));
+                    d.depth_format = Some(PixelFormat::Depth32FloatStencil8);
+                    d.stencil_format = Some(PixelFormat::Depth32FloatStencil8);
+                    d.input_primitive_topology =
+                        metal2vulkan::metal::PrimitiveTopologyClass::Triangle;
+                    d.max_vertex_amplification_count = 2;
+                    d.raster_sample_count = 4;
+                    d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(color));
+                    let mut v = VertexDescriptor::new();
+                    v.attributes.insert(
+                        0,
+                        VertexAttributeDescriptor::new(VertexFormat::Float3, 0, 0),
+                    );
+                    v.layouts
+                        .insert(0, VertexBufferLayoutDescriptor::new(Some(12)));
+                    d.vertex_descriptor = Some(v);
+                    let number = |samplers: &[crate::NumberedSampler]| {
+                        Ok((0..samplers.len()).map(|at| first + at as u32).collect())
+                    };
+                    let made = device
+                        .new_render_pipeline_state(&d, number)
+                        .and_then(|s| s.finish_pipeline().map(|()| s))
+                        .map(|_| ())
+                        .map_err(|e| e.to_string());
+                    println!("{name}: {fragment} s4 color {color:?}: {made:?}");
+                    match color {
+                        PixelFormat::R16Float => assert_eq!(made, Ok(())),
+                        _ => {
+                            let text = made.expect_err("four channels, one component");
+                            assert!(
+                                text.contains(
+                                    "invalid descriptor: ColorAttachment { index: 0, metal: NilWithError }"
+                                ),
+                                "{text}"
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// CoreRE's own window breakthrough chain, drawn at the phone's 192 x 160, where
     /// `METAL2VULKAN_CORERE_METALLIB` names CoreRE's metallib (not part of the tree): the clear,
     /// three breakers in rasterization order (levels 1, 2 and 5 over different rectangles), the
