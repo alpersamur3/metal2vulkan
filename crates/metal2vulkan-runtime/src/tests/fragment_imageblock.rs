@@ -17,7 +17,7 @@ mod on_device {
         examples, floats, run, state, Buffers, SIDE,
     };
     use crate::{
-        ClearColor, ColorAttachmentDescriptor, Device, FunctionDescriptor, IndexClass, Library,
+        Buffer, ClearColor, ColorAttachmentDescriptor, Device, FunctionDescriptor, IndexClass, Library,
         LoadAction, PixelFormat, PrimitiveType, Region, RenderPassDescriptor,
         RenderPipelineDescriptor, StageSource, StorageMode, StoreAction, Texture,
         TextureDescriptor, TextureType, TextureUsage,
@@ -229,6 +229,111 @@ mod on_device {
         });
     }
 
+    /// A pass of four samples keeps a stack per sample, as Metal's explicit imageblock does: the
+    /// second breaker's edge lies through the middle of column 3, so two of each of that column's
+    /// samples hold both breakers and two the first alone; a function that shows its sample's
+    /// stack, resolved, is then the mean of the two.
+    #[test]
+    fn a_multisampled_pass_of_an_imageblock_keeps_a_stack_per_sample() {
+        let (Some(engine), Some(examples)) = (fixture(), examples()) else {
+            return;
+        };
+        let function = |library: &Library, name: &str| {
+            StageSource::Function(FunctionDescriptor::new(
+                library.function(name).expect("the function"),
+            ))
+        };
+        let pipeline = |fragment: &str| {
+            let mut d = RenderPipelineDescriptor::new(function(&examples, "colored_vertex"));
+            d.fragment = Some(function(&engine, fragment));
+            d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::R16Float));
+            d.raster_sample_count = 4;
+            d
+        };
+        each_device("fragment imageblock, four samples", |name, _, device| {
+            device
+                .grant_indices(IndexClass::Texture, 4096, 4)
+                .expect("indices");
+            let clear = state(name, &device, &pipeline("clear_stack"));
+            let add = state(name, &device, &pipeline("add_breaker"));
+            let show = state(name, &device, &pipeline("show_stack"));
+            let many = |format: PixelFormat, index: u32| {
+                let mut d =
+                    TextureDescriptor::new(TextureType::Type2DMultisample, format, SIDE, SIDE);
+                d.sample_count = 4;
+                d.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+                d.storage_mode = StorageMode::Private;
+                (device.new_texture(&d, Some(index))).unwrap_or_else(|e| panic!("{format:?}: {e}"))
+            };
+            let depth = many(PixelFormat::R16Float, 4096);
+            let words = [4097, 4098].map(|index| many(PixelFormat::RGBA32Uint, index));
+            let resolved = texture(
+                &device,
+                (TextureType::Type2D, PixelFormat::R16Float),
+                TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
+                4099,
+            );
+            let mut buffers = Buffers::new(&device);
+            let whole = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0];
+            // Left of pixel 3.5.
+            let edge = -0.125f32;
+            let left = [
+                -1.0f32, -1.0, edge, -1.0, -1.0, 1.0, edge, -1.0, edge, 1.0, -1.0, 1.0,
+            ];
+            let whole = buffers.of(&device, &floats(&whole));
+            let left = buffers.of(&device, &floats(&left));
+            let mut color =
+                |rgba: [f32; 4]| buffers.of(&device, &floats(&rgba.repeat(6)));
+            let none = color([0.0; 4]);
+            let first = color([0.25, 0.5, 0.75, 1.0]);
+            let second = color([0.5, 0.125, 0.375, 1.0]);
+            let mut pass = RenderPassDescriptor::default();
+            let c = &mut pass.color_attachments[0];
+            c.texture = Some(depth.clone());
+            c.load_action = LoadAction::Clear;
+            c.store_action = StoreAction::MultisampleResolve;
+            c.resolve_texture = Some(resolved.clone());
+            for (at, words) in [6, 7].into_iter().zip(&words) {
+                let c = &mut pass.color_attachments[at];
+                c.texture = Some(words.clone());
+                c.load_action = LoadAction::Clear;
+                c.clear_color = ClearColor::new(0.0, 0.0, 0.0, 0.0);
+                c.store_action = StoreAction::DontCare;
+            }
+            let queue = device.new_command_queue(4).expect("a queue");
+            let command = queue.command_buffer().expect("a command buffer");
+            let mut encoder = (command.render_command_encoder(&pass))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            for (state, positions, colors, vertices) in [
+                (&clear, &whole, &none, 3),
+                (&add, &whole, &first, 3),
+                (&add, &left, &second, 6),
+                (&show, &whole, &none, 3),
+            ] {
+                let set =
+                    |r: Result<(), crate::Error>| r.unwrap_or_else(|e| panic!("{name}: {e}"));
+                set(encoder.set_render_pipeline_state(state));
+                set(encoder.set_vertex_buffer(Some(positions), 0, 0));
+                set(encoder.set_vertex_buffer(Some(colors), 0, 1));
+                set(encoder.draw_primitives(PrimitiveType::Triangle, 0, vertices, 1, 0));
+            }
+            encoder.end_encoding();
+            run(name, &command);
+            let shown = halves(&resolved, 0, 1);
+            for y in 0..SIDE as usize {
+                for x in 0..SIDE as usize {
+                    let want = match x {
+                        0..=2 => 0.75,
+                        3 => 0.5,
+                        _ => 0.25,
+                    };
+                    assert_eq!(shown[y * SIDE as usize + x], want, "{name} at {x},{y}");
+                }
+            }
+            println!("{name}: four samples: each sample's stack as computed by hand");
+        });
+    }
+
     /// CoreRE's window breakthrough pipelines made through the runtime, the translator reading the
     /// Galaxy S25's Turnip (`turnip_a830.json`), where `METAL2VULKAN_CORERE_METALLIB` names CoreRE's
     /// metallib (not part of the tree): each vertex amplification, depth format, mask format and
@@ -273,7 +378,7 @@ mod on_device {
             let mut made = 0;
             let mut failed: std::collections::BTreeMap<String, Vec<String>> = Default::default();
             for (vertex, fragment) in pipelines {
-                for amplification in [1u32, 2] {
+                for (amplification, samples) in [(1u32, 1u32), (2, 1), (1, 4), (2, 4)] {
                     for depth in [None, Some(PixelFormat::Depth32Float)] {
                         for bits in 0..16u32 {
                             let function = |n: &str| {
@@ -298,6 +403,7 @@ mod on_device {
                             d.input_primitive_topology =
                                 metal2vulkan::metal::PrimitiveTopologyClass::Triangle;
                             d.max_vertex_amplification_count = amplification;
+                            d.raster_sample_count = samples;
                             if bits & 8 != 0 {
                                 d.color_attachments[0] =
                                     Some(ColorAttachmentDescriptor::new(PixelFormat::R16Float));
@@ -323,7 +429,7 @@ mod on_device {
                             {
                                 Ok(_) => made += 1,
                                 Err(e) => failed.entry(e.to_string()).or_default().push(format!(
-                                    "{fragment} amp{amplification} depth {} fc {bits:04b}",
+                                    "{fragment} amp{amplification} s{samples} depth {} fc {bits:04b}",
                                     depth.is_some()
                                 )),
                             }
@@ -336,6 +442,364 @@ mod on_device {
                 println!("{name}: {} x {error}\n    e.g. {}", which.len(), which[0]);
             }
             assert!(failed.is_empty(), "{name}: {} refusals", failed.len());
+        });
+    }
+
+    /// CoreRE's own window breakthrough chain, drawn at the phone's 192 x 160, where
+    /// `METAL2VULKAN_CORERE_METALLIB` names CoreRE's metallib (not part of the tree): the clear,
+    /// three breakers in rasterization order (levels 1, 2 and 5 over different rectangles), the
+    /// breakees, the first breaker again, and the store into the layer texture's slices (slots 0
+    /// to 4: two slices), with the phone's constants and vertex descriptor, the mask at color 0
+    /// beside the imageblock words; then a second frame without the mesh draws; then the three
+    /// SDF passes over each frame's layers. Every texel of both slices is compared with values
+    /// computed by hand.
+    #[test]
+    fn corere_breakthrough_chain_stores_what_is_computed_by_hand() {
+        let Ok(path) = std::env::var("METAL2VULKAN_CORERE_METALLIB") else {
+            eprintln!("SKIPPED: METAL2VULKAN_CORERE_METALLIB unset");
+            return;
+        };
+        const WIDTH: u32 = 192;
+        const HEIGHT: u32 = 160;
+        let library =
+            Library::parse(&std::fs::read(path).expect("the metallib")).expect("the library");
+        let function = |name: &str| {
+            let mut fd = FunctionDescriptor::new(library.function(name).expect("the function"));
+            // The phone's: no clipping, runtime constants, both masks.
+            for (index, on) in [(35, false), (89, true), (165, true), (166, true)] {
+                fd.constants.by_index.insert(
+                    index,
+                    FunctionConstantValue::new(DataType::Bool, vec![u8::from(on)]),
+                );
+            }
+            fd.specialized = true;
+            StageSource::Function(fd)
+        };
+        let mesh = "vsBreakthroughMeshDraw";
+        let full = "vsBreakthroughSceneResolveSDFPass";
+        let pipeline = |vertex: &str, fragment: &str| {
+            let mut d = RenderPipelineDescriptor::new(function(vertex));
+            d.fragment = Some(function(fragment));
+            d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::R16Float));
+            if vertex == mesh {
+                d.max_vertex_amplification_count = 2;
+                let mut v = VertexDescriptor::new();
+                v.attributes
+                    .insert(0, VertexAttributeDescriptor::new(VertexFormat::Float3, 0, 0));
+                v.layouts
+                    .insert(0, VertexBufferLayoutDescriptor::new(Some(12)));
+                d.vertex_descriptor = Some(v);
+            }
+            d
+        };
+        each_device("corere chain", |name, _, device| {
+            device
+                .grant_indices(IndexClass::Texture, 4096, 16)
+                .expect("indices");
+            device
+                .grant_indices(IndexClass::Sampler, 2048, 64)
+                .expect("sampler indices");
+            let number = |samplers: &[crate::NumberedSampler]| {
+                Ok((0..samplers.len()).map(|at| 2048 + at as u32).collect())
+            };
+            let state = |vertex: &str, fragment: &str| {
+                let state = device
+                    .new_render_pipeline_state(&pipeline(vertex, fragment), number)
+                    .unwrap_or_else(|e| panic!("{name} {fragment}: {e}"));
+                state.finish_pipeline().expect("finished");
+                state
+            };
+            let clear = state(full, "fsBreakthroughMeshClearImageBlock");
+            let breakers = state(mesh, "fsBreakthroughMeshDrawBreakersProgrammableBlending");
+            let breakees = state(mesh, "fsBreakthroughMeshDrawBreakeesProgrammableBlending");
+            let store = state(full, "fsBreakthroughMeshStoreBreakers");
+
+            let make = |kind: TextureType,
+                        format: PixelFormat,
+                        usage: TextureUsage,
+                        layers: u32,
+                        index: u32| {
+                let mut d = TextureDescriptor::new(kind, format, WIDTH, HEIGHT);
+                d.usage = usage;
+                d.storage_mode = StorageMode::Shared;
+                d.array_length = layers;
+                (device.new_texture(&d, Some(index))).unwrap_or_else(|e| panic!("{format:?}: {e}"))
+            };
+            let target = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+            let mask = make(TextureType::Type2D, PixelFormat::R16Float, target, 1, 4096);
+            let words = [4097, 4098].map(|index| {
+                make(TextureType::Type2D, PixelFormat::RGBA32Uint, target, 1, index)
+            });
+            let both = TextureUsage::SHADER_WRITE | TextureUsage::SHADER_READ;
+            let layers = make(TextureType::Type2DArray, PixelFormat::RGBA16Float, both, 2, 4099);
+
+            let mut buffers = Buffers::sized(&device, 1 << 20);
+            // re::BreakthroughGPUData: 448 bytes a focus level; maxOrderedFocusLevel at byte 4
+            // of the first, the level's breakerTextureSlot at byte 60 of its own.
+            let mut data = vec![0u8; 8 * 448];
+            data[4..6].copy_from_slice(&5u16.to_le_bytes());
+            for level in 1..=5usize {
+                data[level * 448 + 60] = level as u8 - 1;
+            }
+            let data = buffers.of(&device, &data);
+            // BreakthroughTextureSlotsData: maxBreakerTextureSlot.
+            let mut slots = vec![0u8; 512];
+            slots[0] = 4;
+            slots[1] = 2;
+            let slots = buffers.of(&device, &slots);
+            // EnableBreakthroughMaskGeneration, EnableBlendingMaskGeneration.
+            let constants: Vec<u8> = [1u64, 1, 0, 0, 0, 0, 0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            let constants = buffers.of(&device, &constants);
+            // BreakthroughMeshPerEntityData: the ordered focus level at byte 6, the influence at
+            // byte 8, no transform offset.
+            let entity = |buffers: &mut Buffers, level: u16, influence: f32| {
+                let mut e = vec![0u8; 256];
+                e[6..8].copy_from_slice(&level.to_le_bytes());
+                e[8..12].copy_from_slice(&influence.to_le_bytes());
+                // writeToDepthConflictMask: the breaker's depth goes to the mask.
+                e[20] = 1;
+                buffers.of(&device, &e)
+            };
+            let entities = [
+                entity(&mut buffers, 1, 0.5),
+                entity(&mut buffers, 2, 1.0),
+                entity(&mut buffers, 5, 0.25),
+            ];
+            let zero = buffers.of(&device, &vec![0u8; 4096]);
+            let intersections = buffers.of(&device, &vec![0u8; 4096]);
+            let identity: Vec<u8> = floats(&[
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ]);
+            let identity = buffers.of(&device, &identity);
+            // Rectangles in NDC at z 0.5, two triangles each.
+            let rectangle = |buffers: &mut Buffers, x: [f32; 2], y: [f32; 2]| {
+                let [l, r] = x;
+                let [b, t] = y;
+                let corners = [[l, b], [r, b], [l, t], [r, b], [r, t], [l, t]];
+                let bytes: Vec<f32> = corners.iter().flat_map(|c| [c[0], c[1], 0.5]).collect();
+                buffers.of(&device, &floats(&bytes))
+            };
+            // A: x <= 144: CoreRE's vertex function moves each vertex outward by
+            // sign(position) * (0.0068, 0.0139) in NDC, so A's right edge at 0.5 covers the
+            // centre of column 144. B: x < 96. C: y < 80 (the top half); edges at 0 stay.
+            let shapes = [
+                rectangle(&mut buffers, [-1.0, 0.5], [-1.0, 1.0]),
+                rectangle(&mut buffers, [-1.0, 0.0], [-1.0, 1.0]),
+                rectangle(&mut buffers, [-1.0, 1.0], [0.0, 1.0]),
+            ];
+
+            let set = |r: Result<(), crate::Error>| r.unwrap_or_else(|e| panic!("{name}: {e}"));
+            let queue = device.new_command_queue(4).expect("a queue");
+            let read = |layers: &Texture| {
+                [0u32, 1].map(|slice| {
+                    let row = WIDTH as usize * 8;
+                    let mut bytes = vec![0; row * HEIGHT as usize];
+                    let region = Region {
+                        origin: [0; 3],
+                        size: [WIDTH, HEIGHT, 1],
+                    };
+                    layers
+                        .get_bytes(
+                            &mut bytes,
+                            row as u64,
+                            (row * HEIGHT as usize) as u64,
+                            region,
+                            0,
+                            slice,
+                        )
+                        .expect("get_bytes");
+                    bytes
+                        .chunks_exact(2)
+                        .map(|b| half(u16::from_le_bytes([b[0], b[1]])))
+                        .collect::<Vec<f32>>()
+                })
+            };
+            let zeros_mask = make(
+                TextureType::Type2D,
+                PixelFormat::R16Float,
+                TextureUsage::SHADER_WRITE | TextureUsage::SHADER_READ,
+                1,
+                4100,
+            );
+            let region = Region {
+                origin: [0; 3],
+                size: [WIDTH, HEIGHT, 1],
+            };
+            let nothing = vec![0u8; (WIDTH * HEIGHT * 2) as usize];
+            zeros_mask
+                .replace_region(region, 0, 0, crate::HostBytes::from(&nothing[..]), u64::from(WIDTH) * 2, 0)
+                .expect("zeros");
+            let between = make(TextureType::Type2DArray, PixelFormat::RGBA16Float, both, 2, 4101);
+            let out = make(TextureType::Type2DArray, PixelFormat::RGBA16Float, both, 2, 4102);
+            let shown = make(TextureType::Type2D, PixelFormat::R16Float, target, 1, 4103);
+            let sdf = [
+                "fsBreakthroughSceneResolveSDFPassHorizontal",
+                "fsBreakthroughSceneResolveSDFPassVertical",
+                "fsBreakthroughSceneResolveSDFPassRefinement",
+            ]
+            .map(|fragment| state(full, fragment));
+            // The second frame draws no mesh: what the store writes where the draws are missing,
+            // and over the first frame's texels.
+            for meshes in [true, false] {
+                let mut pass = RenderPassDescriptor::default();
+                for (at, texture) in [(0, &mask), (6, &words[0]), (7, &words[1])] {
+                    let c = &mut pass.color_attachments[at];
+                    c.texture = Some(texture.clone());
+                    c.load_action = LoadAction::Clear;
+                    // The mask starts as something else: the clear function must write 0.
+                    c.clear_color = ClearColor::new(0.75, 0.0, 0.0, 0.0);
+                    if at != 0 {
+                        c.clear_color = ClearColor::new(0.0, 0.0, 0.0, 0.0);
+                        c.store_action = StoreAction::DontCare;
+                    }
+                }
+                let command = queue.command_buffer().expect("a command buffer");
+                let mut encoder = (command.render_command_encoder(&pass))
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let full_draw = |encoder: &mut crate::RenderCommandEncoder,
+                                 state: &crate::RenderPipelineState,
+                                 fragment: &[&Buffer]| {
+                    set(encoder.set_render_pipeline_state(state));
+                    for (at, buffer) in fragment.iter().enumerate() {
+                        set(encoder.set_fragment_buffer(Some(buffer), 0, at as u32));
+                    }
+                    set(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+                };
+                full_draw(&mut encoder, &clear, &[&data, &constants]);
+                if meshes {
+                    let order = [(0, false), (1, false), (2, false), (0, true), (0, false)];
+                    for (which, breakee) in order {
+                        let state = if breakee { &breakees } else { &breakers };
+                        set(encoder.set_render_pipeline_state(state));
+                        set(encoder.set_vertex_buffer(Some(&shapes[which]), 0, 0));
+                        set(encoder.set_vertex_buffer(Some(&data), 0, 1));
+                        set(encoder.set_vertex_buffer(Some(&zero), 0, 2));
+                        set(encoder.set_vertex_buffer(Some(&entities[which]), 0, 3));
+                        set(encoder.set_vertex_buffer(Some(&identity), 0, 4));
+                        let fragment: Vec<&Buffer> = match breakee {
+                            false => vec![
+                                &entities[which],
+                                &intersections,
+                                &zero,
+                                &zero,
+                                &constants,
+                            ],
+                            true => vec![
+                                &entities[which],
+                                &intersections,
+                                &intersections,
+                                &zero,
+                                &zero,
+                                &constants,
+                                &data,
+                            ],
+                        };
+                        for (at, buffer) in fragment.iter().enumerate() {
+                            set(encoder.set_fragment_buffer(Some(buffer), 0, at as u32));
+                        }
+                        set(encoder.draw_primitives(PrimitiveType::Triangle, 0, 6, 1, 0));
+                    }
+                }
+                set(encoder.set_fragment_texture(Some(&layers), 0));
+                full_draw(&mut encoder, &store, &[&data, &slots, &constants]);
+                encoder.end_encoding();
+                run(name, &command);
+
+                let [layer0, layer1] = read(&layers);
+                let row = WIDTH as usize * 2;
+                let mut bytes = vec![0; row * HEIGHT as usize];
+                mask.get_bytes(
+                    &mut bytes,
+                    row as u64,
+                    (row * HEIGHT as usize) as u64,
+                    Region {
+                        origin: [0; 3],
+                        size: [WIDTH, HEIGHT, 1],
+                    },
+                    0,
+                    0,
+                )
+                .expect("the mask");
+                for y in 0..HEIGHT {
+                    for x in 0..WIDTH {
+                        let at = 2 * (y * WIDTH + x) as usize;
+                        let got = half(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+                        // The breakers' depth where any covers, else the clear function's 0.
+                        let covered = meshes && (x < 145 || y < 80);
+                        let want = if covered { 0.5 } else { 0.0 };
+                        assert_eq!(got, want, "{name} meshes {meshes}: mask at {x},{y}");
+                    }
+                }
+                let mut wrong = Vec::new();
+                for y in 0..HEIGHT {
+                    for x in 0..WIDTH {
+                        let a = meshes && x < 145;
+                        let b = meshes && x < 96;
+                        let c = meshes && y < 80;
+                        // Slot 0 level 1, slot 1 level 2 (full: negative), slots 2 and 3 levels
+                        // 3 and 4 (no breaker), slot 4 level 5 in the second slice.
+                        let want0 = [
+                            if a { 0.5 } else { 0.0 },
+                            if b { -1.0 } else { 0.0 },
+                            0.0,
+                            0.0,
+                        ];
+                        let want1 = [if c { 0.25 } else { 0.0 }, 0.0, 0.0, 0.0];
+                        let at = 4 * (y * WIDTH + x) as usize;
+                        if layer0[at..at + 4] != want0 || layer1[at..at + 4] != want1 {
+                            wrong.push((x, y, layer0[at..at + 4].to_vec(), layer1[at..at + 4].to_vec()));
+                        }
+                    }
+                }
+                assert!(
+                    wrong.is_empty(),
+                    "{name} meshes {meshes}: {} texels wrong, e.g. {:?}",
+                    wrong.len(),
+                    &wrong[..wrong.len().min(6)]
+                );
+                println!(
+                    "{name}: meshes {meshes}: {} texels of both slices as computed by hand",
+                    WIDTH * HEIGHT
+                );
+                // The SDF passes over what the store wrote, their constants zero.
+                for (pipeline, (from, to)) in sdf
+                    .iter()
+                    .zip([(&layers, &between), (&between, &out), (&layers, &out)])
+                {
+                    let mut pass = RenderPassDescriptor::default();
+                    let c = &mut pass.color_attachments[0];
+                    c.texture = Some(shown.clone());
+                    c.load_action = LoadAction::Clear;
+                    let command = queue.command_buffer().expect("a command buffer");
+                    let mut encoder = (command.render_command_encoder(&pass))
+                        .unwrap_or_else(|e| panic!("{name}: {e}"));
+                    set(encoder.set_render_pipeline_state(pipeline));
+                    for (at, buffer) in [&zero, &zero, &data, &slots, &constants].iter().enumerate()
+                    {
+                        set(encoder.set_fragment_buffer(Some(buffer), 0, at as u32));
+                    }
+                    for (at, texture) in [from, to, &zeros_mask].iter().enumerate() {
+                        set(encoder.set_fragment_texture(Some(texture), at as u32));
+                    }
+                    set(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+                    encoder.end_encoding();
+                    run(name, &command);
+                    let texels = read(to);
+                    let all = || texels.iter().flatten().copied();
+                    println!(
+                        "{name}: meshes {meshes}: after an SDF pass: {} texels not finite, {} \
+                         negative, {} positive, min {:?} max {:?}",
+                        all().filter(|v| !v.is_finite()).count(),
+                        all().filter(|v| *v < 0.0).count(),
+                        all().filter(|v| *v > 0.0).count(),
+                        all().fold(f32::INFINITY, f32::min),
+                        all().fold(f32::NEG_INFINITY, f32::max),
+                    );
+                }
+            }
         });
     }
 }

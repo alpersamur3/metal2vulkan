@@ -630,9 +630,13 @@ const FRAGMENT_IMAGEBLOCK: &str = "METAL2VULKAN_FRAGMENT_IMAGEBLOCK";
 /// `RGBA32Uint` added, written where the function returns the imageblock and masked off where it
 /// only reads it. `None` where the function has no imageblock, or the attachments are there.
 ///
+/// In a multisampled pipeline the words are attachments of the pipeline's samples, so each sample
+/// has its own imageblock, as Metal's: a function that reads it runs once per covered sample and
+/// reads its own (the fetch at `SampleId`), and one that only writes it writes each sample it
+/// covers.
+///
 /// Err: the refusal of the imageblock (`Imageblocks: FragmentData`) where
-/// [`FRAGMENT_IMAGEBLOCK`] is `0`, in a multisampled pipeline (Metal holds the imageblock per
-/// sample, which the words do not), or where the descriptor has an attachment of another format
+/// [`FRAGMENT_IMAGEBLOCK`] is `0`, or where the descriptor has an attachment of another format
 /// at a place the words take.
 pub fn fragment_imageblock_attachments(
     descriptor: &RenderPipelineDescriptor,
@@ -674,9 +678,7 @@ pub fn fragment_imageblock_attachments(
         return Ok(None);
     };
     let refused = || Error::from(Unsupported::imageblocks(ImageblockCause::FragmentData));
-    if std::env::var(FRAGMENT_IMAGEBLOCK).is_ok_and(|v| v == "0")
-        || descriptor.raster_sample_count > 1
-    {
+    if std::env::var(FRAGMENT_IMAGEBLOCK).is_ok_and(|v| v == "0") {
         return Err(refused());
     }
     let mut colors = descriptor.color_attachments.clone();

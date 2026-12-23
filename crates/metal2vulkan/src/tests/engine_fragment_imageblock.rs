@@ -113,7 +113,8 @@ fn function(library: &Library, name: &str) -> FunctionDescriptor {
 }
 
 /// The word attachments a pipeline takes: written where the function returns the imageblock,
-/// masked off where it only reads it, refused beside another format there or with samples.
+/// masked off where it only reads it, the same with four samples, refused beside another format
+/// there.
 #[test]
 fn a_pipeline_of_an_imageblock_takes_the_word_attachments() {
     let (Some(bc), Some(examples)) = (
@@ -165,7 +166,8 @@ fn a_pipeline_of_an_imageblock_takes_the_word_attachments() {
     };
     let mut d = descriptor("add_breaker");
     d.raster_sample_count = 4;
-    refused(&d);
+    let colors = fragment_imageblock_attachments(&d).expect("four samples");
+    assert!(colors.is_some_and(|c| c[6].is_some() && c[7].is_some()));
     let mut d = descriptor("add_breaker");
     d.color_attachments[7] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
     refused(&d);
@@ -240,7 +242,7 @@ fn corere_breakthrough_pipelines_compile() {
     let mut made = 0;
     let mut failed = Vec::new();
     for (vertex, fragment, format) in pipelines {
-        for bits in 0..16u32 {
+        for (bits, samples) in (0..16u32).flat_map(|bits| [(bits, 1), (bits, 4)]) {
             let constant = |fd: &mut FunctionDescriptor| {
                 for (at, index) in [35, 89, 165, 166].into_iter().enumerate() {
                     let on = u8::from(bits & 1 << at != 0);
@@ -257,6 +259,7 @@ fn corere_breakthrough_pipelines_compile() {
             constant(&mut fs);
             let mut d = RenderPipelineDescriptor::new(StageSource::Function(vs));
             d.fragment = Some(StageSource::Function(fs));
+            d.raster_sample_count = samples;
             // The blending mask is color 0 (`breakerPrepassDepth`).
             if bits & 8 != 0 {
                 d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(format));
@@ -283,7 +286,7 @@ fn corere_breakthrough_pipelines_compile() {
             });
             match result {
                 Ok(_) => made += 1,
-                Err(e) => failed.push(format!("{fragment} fc {bits:04b}: {e}")),
+                Err(e) => failed.push(format!("{fragment} fc {bits:04b} s{samples}: {e}")),
             }
         }
     }

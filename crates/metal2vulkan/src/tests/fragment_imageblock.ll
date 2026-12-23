@@ -82,9 +82,15 @@ define void @store_stack(<4 x float> %pos, %struct.Stack %s, ptr addrspace(1) %l
   ret void
 }
 
+define half @show_stack(<4 x float> %pos, %struct.Stack %s) {
+  %infl = extractvalue %struct.Stack %s, 2
+  %a = extractelement <4 x half> %infl, i64 0
+  ret half %a
+}
+
 declare void @air.write_texture_2d_array.i16.v4f16(ptr addrspace(1), <2 x i16>, i16, <4 x half>, i16, i32)
 
-!air.fragment = !{!0, !1, !2}
+!air.fragment = !{!0, !1, !2, !14}
 !air.version = !{!30}
 !air.language_version = !{!31}
 
@@ -102,6 +108,10 @@ declare void @air.write_texture_2d_array.i16.v4f16(ptr addrspace(1), <2 x i16>, 
 !11 = !{i32 2, !"air.imageblock_data", !"air.imageblock_data_size", i32 32, !"air.struct_type_info", !20, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Stack", !"air.arg_name", !"s"}
 !12 = !{i32 1, !"air.imageblock_data", !"air.imageblock_data_size", i32 32, !"air.struct_type_info", !20, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"Stack", !"air.arg_name", !"s"}
 !13 = !{i32 2, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture2d_array<half, write>", !"air.arg_name", !"layers"}
+!14 = !{ptr @show_stack, !15, !16}
+!15 = !{!17}
+!16 = !{!9, !12}
+!17 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half", !"air.arg_name", !"shown"}
 !20 = !{i32 0, i32 8, i32 0, !"half4", !"minDepth", !"air.raster_order_group", i32 0, i32 8, i32 8, i32 0, !"half4", !"maxDepth", !"air.raster_order_group", i32 0, i32 16, i32 8, i32 0, !"half4", !"influence", !"air.raster_order_group", i32 0, i32 24, i32 4, i32 0, !"uchar4", !"level", !"air.raster_order_group", i32 0, i32 28, i32 2, i32 0, !"ushort", !"depthLevel", !"air.raster_order_group", i32 0}
 !30 = !{i32 2, i32 7, i32 0}
 !31 = !{!"Metal", i32 3, i32 2, i32 0}

@@ -8,7 +8,8 @@
 //! and the returned struct becomes writes of their words. Each scalar of the struct lies at its
 //! Metal offset, so functions that declare the imageblock through different views of one layout
 //! read the same bytes. A member the returned struct leaves `undef` is stored as zero (Metal
-//! leaves its value undefined).
+//! leaves its value undefined), and so is a color output beside the imageblock that the returned
+//! constant leaves `undef`.
 //!
 //! A function this cannot express is left as it was, and lowering refuses its imageblock
 //! (`Imageblocks: FragmentData`): a struct past [`BYTES`] bytes, a scalar other than a 16- or
@@ -413,6 +414,23 @@ fn pack(
     Ok(colors)
 }
 
+/// Whether member `at` of the returned `value` is a constant's `undef`.
+fn undefined(parts: &ModuleParts, value: Value, at: usize) -> bool {
+    let Value::Const(c) = value else {
+        return false;
+    };
+    let undef = |c| {
+        matches!(
+            parts.consts.get(c).map(|k| &k.value),
+            Some(Const::Undef | Const::Poison)
+        )
+    };
+    match parts.consts.get(c).map(|k| &k.value) {
+        Some(Const::Aggregate(members)) => members.get(at).is_some_and(|&m| undef(m)),
+        _ => undef(c),
+    }
+}
+
 fn color_name() -> ArgTypeInfo {
     ArgTypeInfo {
         size: None,
@@ -584,13 +602,20 @@ pub(super) fn expand(
                 if at as u32 == *field {
                     continue;
                 }
-                let val = added.push(
-                    member,
-                    InstKind::ExtractValue {
-                        agg: value,
-                        indices: Box::new([at as u32]),
-                    },
-                );
+                // A color the returned constant leaves `undef` (the clear's mask) is written
+                // as zero, as the imageblock's own members are: what an OpUndef stores is the
+                // device's, and a pixel no later draw covers keeps it.
+                let val = if undefined(parts, value, at) {
+                    constant(parts, member, Const::Null, m)?
+                } else {
+                    added.push(
+                        member,
+                        InstKind::ExtractValue {
+                            agg: value,
+                            indices: Box::new([at as u32]),
+                        },
+                    )
+                };
                 result = added.push(
                     ty,
                     InstKind::InsertValue {
