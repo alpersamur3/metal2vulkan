@@ -6,7 +6,13 @@
 
 #[cfg(any(m2v_gpu, m2v_cpu_icd))]
 mod on_device {
-    use crate::tests::command::on_device::each_device;
+    use crate::tests::command::on_device::{each_device, each_device_with};
+    use crate::DeviceOptions;
+    use metal2vulkan::library::FunctionConstantValue;
+    use metal2vulkan::metal::{DataType, VertexFormat};
+    use metal2vulkan::pipeline::{
+        VertexAttributeDescriptor, VertexBufferLayoutDescriptor, VertexDescriptor,
+    };
     use crate::tests::draw::on_device::{
         examples, floats, run, state, Buffers, SIDE,
     };
@@ -220,6 +226,116 @@ mod on_device {
                 }
                 println!("{name}: split {split}: 64 pixels as computed by hand");
             }
+        });
+    }
+
+    /// CoreRE's window breakthrough pipelines made through the runtime, the translator reading the
+    /// Galaxy S25's Turnip (`turnip_a830.json`), where `METAL2VULKAN_CORERE_METALLIB` names CoreRE's
+    /// metallib (not part of the tree): each vertex amplification, depth format, mask format and
+    /// value of the function constants, with a stated vertex descriptor and, for the mesh function,
+    /// the one a consumer builds from the function's attributes.
+    #[test]
+    fn corere_breakthrough_states_are_made() {
+        let Ok(path) = std::env::var("METAL2VULKAN_CORERE_METALLIB") else {
+            eprintln!("SKIPPED: METAL2VULKAN_CORERE_METALLIB unset");
+            return;
+        };
+        let library =
+            Library::parse(&std::fs::read(path).expect("the metallib")).expect("the library");
+        let mesh = "vsBreakthroughMeshDraw";
+        let full = "vsBreakthroughSceneResolveSDFPass";
+        let pipelines = [
+            (full, "fsBreakthroughMeshClearImageBlock"),
+            (mesh, "fsBreakthroughMeshDrawBreakersProgrammableBlending"),
+            (mesh, "fsBreakthroughMeshDrawBreakeesProgrammableBlending"),
+            (full, "fsBreakthroughMeshStoreBreakers"),
+        ];
+        fn options() -> DeviceOptions {
+            DeviceOptions {
+                described: Some(|_| {
+                    let text = include_str!("../../../metal2vulkan/src/tests/turnip_a830.json");
+                    metal2vulkan::device::DeviceDescription::from_khronos_json(text, None)
+                        .expect("profile parses")
+                }),
+                ..DeviceOptions::default()
+            }
+        }
+        each_device_with("corere breakthrough", options, |name, _, device| {
+            let core = device.core();
+            println!(
+                "{name}: feedback_loop {} raster_order {} tile_image {}",
+                core.feedback_loop, core.raster_order, core.tile_image_color_read
+            );
+            let first = 2048;
+            device
+                .grant_indices(IndexClass::Sampler, first, 16)
+                .expect("sampler indices");
+            let mut made = 0;
+            let mut failed: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+            for (vertex, fragment) in pipelines {
+                for amplification in [1u32, 2] {
+                    for depth in [None, Some(PixelFormat::Depth32Float)] {
+                        for bits in 0..16u32 {
+                            let function = |n: &str| {
+                                let mut fd = FunctionDescriptor::new(
+                                    library.function(n).expect("the function"),
+                                );
+                                for (at, index) in [35, 89, 165, 166].into_iter().enumerate() {
+                                    fd.constants.by_index.insert(
+                                        index,
+                                        FunctionConstantValue::new(
+                                            DataType::Bool,
+                                            vec![u8::from(bits & 1 << at != 0)],
+                                        ),
+                                    );
+                                }
+                                fd.specialized = true;
+                                StageSource::Function(fd)
+                            };
+                            let mut d = RenderPipelineDescriptor::new(function(vertex));
+                            d.fragment = Some(function(fragment));
+                            d.depth_format = depth;
+                            d.input_primitive_topology =
+                                metal2vulkan::metal::PrimitiveTopologyClass::Triangle;
+                            d.max_vertex_amplification_count = amplification;
+                            if bits & 8 != 0 {
+                                d.color_attachments[0] =
+                                    Some(ColorAttachmentDescriptor::new(PixelFormat::R16Float));
+                            }
+                            if vertex == mesh {
+                                let mut v = VertexDescriptor::new();
+                                v.attributes.insert(
+                                    0,
+                                    VertexAttributeDescriptor::new(VertexFormat::Float3, 0, 0),
+                                );
+                                v.layouts
+                                    .insert(0, VertexBufferLayoutDescriptor::new(Some(12)));
+                                d.vertex_descriptor = Some(v);
+                            }
+                            // Each constexpr sampler (the clipping ones) at an index, as the
+                            // consumer's bridge numbers them.
+                            let number = |samplers: &[crate::NumberedSampler]| {
+                                Ok((0..samplers.len()).map(|at| first + at as u32).collect())
+                            };
+                            match device
+                                .new_render_pipeline_state(&d, number)
+                                .and_then(|s| s.finish_pipeline().map(|()| s))
+                            {
+                                Ok(_) => made += 1,
+                                Err(e) => failed.entry(e.to_string()).or_default().push(format!(
+                                    "{fragment} amp{amplification} depth {} fc {bits:04b}",
+                                    depth.is_some()
+                                )),
+                            }
+                        }
+                    }
+                }
+            }
+            println!("{name}: {made} states made");
+            for (error, which) in &failed {
+                println!("{name}: {} x {error}\n    e.g. {}", which.len(), which[0]);
+            }
+            assert!(failed.is_empty(), "{name}: {} refusals", failed.len());
         });
     }
 }

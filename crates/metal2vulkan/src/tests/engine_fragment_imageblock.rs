@@ -205,6 +205,13 @@ fn the_specialized_entry_holds_the_words() {
     }
 }
 
+/// The description of the Galaxy S25's Turnip (Adreno 830, Mesa 26.2.6), from its `vulkaninfo`.
+fn turnip_a830() -> Device {
+    let text = include_str!("turnip_a830.json");
+    let description = crate::device::DeviceDescription::from_khronos_json(text, None);
+    Device::from_queries(description.expect("profile parses")).expect("device derives")
+}
+
 /// CoreRE's window breakthrough, each pipeline it makes of its imageblock functions and its
 /// scene's resolve passes, under every value of the function constants they read
 /// (`EnableClipping` 35, `EnableRuntimeFunctionConstants` 89,
@@ -216,12 +223,7 @@ fn corere_breakthrough_pipelines_compile() {
         return;
     };
     let library = Library::parse(&std::fs::read(path).expect("the metallib")).expect("library");
-    let profile = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../metal2vulkan-validation/profiles/lavapipe.json");
-    let text = std::fs::read_to_string(profile).expect("read profile");
-    let description = crate::device::DeviceDescription::from_khronos_json(&text, None);
-    let device =
-        Device::from_queries(description.expect("profile parses")).expect("device derives");
+    let device = turnip_a830();
     let mesh = "vsBreakthroughMeshDraw";
     let full = "vsBreakthroughSceneResolveSDFPass";
     // The pipeline's vertex and fragment functions and its color 0 format without and with the
