@@ -907,6 +907,9 @@ pub struct RenderCommandEncoder {
     /// one field: `AttachmentFormats` where the state does not render into the pass, else
     /// `Viewport` where a depth range past `[0, 1]` would show and no twin draws it.
     refused: Option<DrawKind>,
+    /// The pipeline state last set could not be made for the pass, and the consumer chose to skip
+    /// its draws ([`skip_draws_until_next_pipeline`](Self::skip_draws_until_next_pipeline)).
+    skipped: bool,
     /// Whether draws go through the state's depth range twin ([`route`](Self::route)), found
     /// with `refused`.
     fold: bool,
@@ -1049,6 +1052,7 @@ impl CommandBuffer {
                     renders_into: false,
                     depths: Depths::default(),
                     refused: Some(DrawKind::AttachmentFormats),
+                    skipped: false,
                     fold: false,
                     tests: Tests::of(&DepthStencilDescriptor::default()),
                     viewports: [Viewport {
@@ -1555,10 +1559,19 @@ impl RenderCommandEncoder {
         failed.map_or(Ok(()), Err)
     }
 
+    /// No Metal counterpart: for a consumer that cannot fail, as Metal cannot, a
+    /// [`set_render_pipeline_state`](Self::set_render_pipeline_state) that answered that the
+    /// state's content for the pass is not made. Every draw until the next pipeline state is set
+    /// answers `Ok` and records nothing, so the rest of the command buffer is what it would be.
+    pub fn skip_draws_until_next_pipeline(&mut self) {
+        self.skipped = true;
+    }
+
     /// `state` drawn through, its draws' buffers to be looked at again.
     fn set_base(&mut self, state: Lent<RenderPipelineState>) {
         self.pipeline = Some(state.clone());
         self.base = Some(state);
+        self.skipped = false;
         self.words = 0;
         self.srgb = [0; 2];
         self.chroma = Chroma::default();
@@ -3852,6 +3865,9 @@ impl RenderCommandEncoder {
             _ => [None; 2],
         };
         let patch_buffers = patch_reads.map(|read| read.map(|(buffer, _)| buffer));
+        if self.skipped {
+            return Ok(());
+        }
         // Found when the state or the viewports were set (`route`).
         if let Some(kind) = self.refused {
             return gap(kind);

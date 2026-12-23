@@ -334,6 +334,99 @@ mod on_device {
         });
     }
 
+    /// The phone's lost frames (kit 64): a state whose content for the pass is not made fails at its
+    /// set, and a consumer that cannot fail skips that pipeline's draws alone. Beside it: a pass of
+    /// an imageblock that lacks a colour the pipeline names past its last one is drawn.
+    #[test]
+    fn a_pipeline_not_made_at_its_set_costs_only_its_draws() {
+        let Some(examples) = examples() else {
+            return;
+        };
+        let function = |name: &str| {
+            StageSource::Function(FunctionDescriptor::new(
+                examples.function(name).expect("the function"),
+            ))
+        };
+        let pipeline = |colors: usize| {
+            let mut d = RenderPipelineDescriptor::new(function("colored_vertex"));
+            d.fragment = Some(function("colored_fragment"));
+            for at in 0..colors {
+                d.color_attachments[at] =
+                    Some(ColorAttachmentDescriptor::new(PixelFormat::R16Float));
+            }
+            d
+        };
+        each_device("a pipeline not made at its set", |name, _, device| {
+            device
+                .grant_indices(IndexClass::Texture, 4096, 4)
+                .expect("indices");
+            let good = state(name, &device, &pipeline(1));
+            let two = state(name, &device, &pipeline(2));
+            let mut deep = pipeline(1);
+            deep.depth_format = Some(PixelFormat::Depth32Float);
+            let deep = state(name, &device, &deep);
+
+            let target = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+            let color = texture(
+                &device,
+                (TextureType::Type2D, PixelFormat::R16Float),
+                target,
+                4096,
+            );
+            let words = [4097, 4098].map(|index| {
+                texture(
+                    &device,
+                    (TextureType::Type2D, PixelFormat::RGBA32Uint),
+                    target,
+                    index,
+                )
+            });
+            let mut pass = RenderPassDescriptor::default();
+            let c = &mut pass.color_attachments[0];
+            c.texture = Some(color.clone());
+            c.load_action = LoadAction::Clear;
+            c.clear_color = ClearColor::new(0.0, 0.0, 0.0, 0.0);
+            for (at, words) in [6, 7].into_iter().zip(&words) {
+                let c = &mut pass.color_attachments[at];
+                c.texture = Some(words.clone());
+                c.load_action = LoadAction::Clear;
+                c.store_action = StoreAction::DontCare;
+            }
+            let mut buffers = Buffers::new(&device);
+            let whole = buffers.of(&device, &floats(&[-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0]));
+            let value = [0.25f32, 0.5, 0.75, 1.0].repeat(3);
+            let value = buffers.of(&device, &floats(&value));
+            let queue = device.new_command_queue(4).expect("a queue");
+            let command = queue.command_buffer().expect("a command buffer");
+            let mut encoder = (command.render_command_encoder(&pass))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            encoder
+                .set_vertex_buffer(Some(&whole), 0, 0)
+                .expect("positions");
+            encoder
+                .set_vertex_buffer(Some(&value), 0, 1)
+                .expect("colors");
+            // A depth format the pass has no attachment for: not made for the pass.
+            encoder
+                .set_render_pipeline_state(&deep)
+                .expect_err("not made for the pass");
+            (encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0))
+                .expect_err("its draw is refused");
+            encoder.skip_draws_until_next_pipeline();
+            (encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0))
+                .unwrap_or_else(|e| panic!("{name}: skipped: {e}"));
+            // The next state draws again, and the colour it names past the pass's is dropped.
+            (encoder.set_render_pipeline_state(&two))
+                .unwrap_or_else(|e| panic!("{name}: a lacked colour beside the words: {e}"));
+            (encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            (encoder.set_render_pipeline_state(&good)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            encoder.end_encoding();
+            run(name, &command);
+            assert!(halves(&color, 0, 1).iter().all(|&v| v == 0.25), "{name}");
+        });
+    }
+
     /// CoreRE's window breakthrough pipelines made through the runtime, the translator reading the
     /// Galaxy S25's Turnip (`turnip_a830.json`), where `METAL2VULKAN_CORERE_METALLIB` names CoreRE's
     /// metallib (not part of the tree): each vertex amplification, depth format, mask format and

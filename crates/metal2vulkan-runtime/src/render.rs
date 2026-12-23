@@ -3431,6 +3431,13 @@ impl RenderPipelineState {
         if !added {
             return None;
         }
+        // The colours past the pass's last one below the words are lacked, as in a pass without
+        // the words (`for_pass`): there they would read as unset between attachments.
+        let below = &pass.colors[..pass.colors.len().min(FIRST_COLOR as usize)];
+        let end = below.iter().rposition(Option::is_some).map_or(0, |at| at + 1);
+        for color in &mut descriptor.color_attachments[end..FIRST_COLOR as usize] {
+            *color = None;
+        }
         let refused = || {
             Error::Unsupported(Gap::Draw {
                 kind: crate::DrawKind::AttachmentFormats,
