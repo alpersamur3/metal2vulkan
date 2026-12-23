@@ -2262,7 +2262,8 @@ pub enum DrawKind {
     /// the function fetches an array, or the reverse, or 1D, 3D and cube textures).
     FetchedType,
     /// A fetched colour of a layered pass (an array texture the pass renders more than one layer
-    /// of) that is not read in place.
+    /// of) drawn by a content that fetches no 2D array element: one whose content for the pass is
+    /// not made.
     FetchedLayers,
     /// A fetched colour the pass renders in a stand-in or whose texture is a YCbCr image.
     FetchedStandIn,

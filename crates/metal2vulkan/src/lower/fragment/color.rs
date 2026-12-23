@@ -226,8 +226,8 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
         let texels = class.sampled_type;
         cx.push.insert(PushField::FetchedColor { color, texels });
         cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
-        if class.arrayed && cx.inputs.amplification_draws.is_some() {
-            cx.families.fragment.fetch_layer = Some(stage_io::fetch_layer(cx)?);
+        if class.arrayed {
+            cx.families.fragment.fetch_layer = stage_io::fetch_layer(cx);
         }
         cx.facts.insert(RuntimeFact::FramebufferFetch { color });
     }
@@ -501,6 +501,9 @@ pub(crate) fn plan_blend_fetch(cx: &mut SelectCx<'_>, color: u32, plane: bool) {
         };
         let class = texture_class(cx, color, form);
         cx.families.fragment.texture_fetches.insert(color, class);
+        if class.arrayed {
+            cx.families.fragment.fetch_layer = stage_io::fetch_layer(cx);
+        }
         cx.push.insert(PushField::FetchedColor {
             color,
             texels: class.sampled_type,
@@ -602,7 +605,7 @@ pub(crate) fn input_texel<'c>(
 
 /// The texel of color `color` read through the sampled-texture array's element the consumer pushes
 /// for it (`PushField::FetchedColor`), an element of `class`: a fetch at level 0 of the integer
-/// part of the invocation's `FragCoord`, its own pixel, at layer 0 of an arrayed element, and at
+/// part of the invocation's `FragCoord`, its own pixel, at the drawn layer of an arrayed element, and at
 /// its `SampleId` for a per-sample function, a signed-integer texel's bits as `uint`s. The element
 /// is uniform over the draw.
 fn pushed_texel(

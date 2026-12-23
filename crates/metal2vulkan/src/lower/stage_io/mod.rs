@@ -980,7 +980,7 @@ pub fn frag_coord(cx: &mut SelectCx<'_>) -> usize {
 /// Plan the fragment's `Layer` input for an arrayed fetch of the amplification draws variant: the
 /// layer the invocation's primitive renders, which the fetch reads. Refused where the profile
 /// lacks `shaderOutputLayer` (or `Geometry`).
-pub fn fetch_layer(cx: &mut SelectCx<'_>) -> Result<usize, Error> {
+pub fn fetch_layer(cx: &mut SelectCx<'_>) -> Option<usize> {
     plan::fetch_layer(cx)
 }
 

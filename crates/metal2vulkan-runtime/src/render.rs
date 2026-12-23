@@ -347,7 +347,7 @@ pub(crate) struct Draws {
     /// colour the pass renders as its own input (`docs/RESOURCE-ID.md`).
     pub(crate) in_place_textures: Vec<u32>,
     /// The colours of `fetched` the fragment function reads through an element holding a 2D
-    /// array view, at its layer 0 (`LoweringInputs::arrayed_fetches`), bit `i` colour `i`: a
+    /// array view, at the drawn layer (`LoweringInputs::arrayed_fetches`), bit `i` colour `i`: a
     /// content's for a pass whose fetched attachments are 2D array textures
     /// ([`RenderPipelineState::for_pass`]), 0 for every other content.
     pub(crate) arrays: u8,
@@ -3337,7 +3337,7 @@ impl RenderPipelineState {
     /// `lacked` (one bit an index) unset, for a pass that has no attachment for them
     /// ([`RenderCompiled::lacked_past`]), the fragment function storing those colours nowhere as
     /// for any descriptor that leaves them unset; and with the colours of `arrays` (one bit an
-    /// index) fetched through elements holding 2D array views, at their layer 0, for a pass whose
+    /// index) fetched through elements holding 2D array views, at the drawn layer, for a pass whose
     /// attachments of those colours are 2D array textures ([`RenderCompiled::arrayed_fetches`]),
     /// as `LoweringInputs::arrayed_fetches` lowers them. A content of its own, which the device's
     /// map of contents holds as any content, and which the calling thread makes where the device
@@ -3444,9 +3444,10 @@ impl RenderPipelineState {
             })
         };
         let numbered = (&self.inner.compiled.numbered, &self.inner.numbered.ids);
+        let arrays = self.inner.compiled.arrayed_fetches(pass);
         let state = device.render_pipeline_state(
             &descriptor,
-            (0, 0, [0; 2], Chroma::default(), true),
+            (arrays, 0, [0; 2], Chroma::default(), true),
             |samplers| match samplers == numbered.0.as_slice() {
                 true => Ok(numbered.1.clone()),
                 false => Err(refused()),

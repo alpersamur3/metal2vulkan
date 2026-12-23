@@ -291,19 +291,20 @@ pub(super) fn builtin(
     builtin_through(sp, b, dir, shape, contract, None)
 }
 
-/// The fragment's `Layer` input for a family that reads the current layer of an arrayed fetch
-/// (the amplification draws variant: its vertex function writes `Layer` from the amplification's
-/// offset): the index of its object, shared with a `[[render_target_array_index]]` input.
-pub(super) fn fetch_layer(cx: &mut SelectCx<'_>) -> Result<usize, Error> {
-    let enabler = enabler(cx, crate::spv::BuiltIn::Layer, Feature::LayeredRendering)?;
-    Ok(builtin_through(
-        &mut cx.families.stage_io,
-        crate::spv::BuiltIn::Layer,
-        IoDir::Input,
-        Shape::U32,
-        StageBuiltin::Layer,
+/// The fragment's `Layer` input for a family that reads the current layer of an arrayed fetch: the
+/// layer the primitive renders, which the vertex function's index or the amplification's offset
+/// selected. An object of its own on the stage interface's builtins: it is not the function's
+/// `[[render_target_array_index]]`, which reads the raw varying behind a vertex function that
+/// writes it, so it states no contract builtin (`link::varyings` holds that one to the vertex
+/// function's). `None` on a profile that declares no fragment `Layer`, which renders one layer.
+pub(super) fn fetch_layer(cx: &mut SelectCx<'_>) -> Option<usize> {
+    let enabler = enabler(cx, crate::spv::BuiltIn::Layer, Feature::LayeredRendering).ok()?;
+    Some(cx.families.stage_io.object(IoObject::Builtin {
+        builtin: crate::spv::BuiltIn::Layer,
+        dir: IoDir::Input,
+        shape: Shape::U32,
         enabler,
-    ))
+    }))
 }
 
 /// [`builtin`]'s object without its contract builtin on the stage interface: a family's own read

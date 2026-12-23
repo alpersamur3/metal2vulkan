@@ -551,7 +551,7 @@ pub enum PushField {
     /// through which a fragment function reads color attachment `color` (`[[color(n)]]`): one
     /// `u32`, the index of an element holding a 2D view of the attachment's level and slice
     /// (multisampled in a multisampled pipeline; a 2D array view whose first layer is that slice
-    /// for a colour of `LoweringInputs::arrayed_fetches`, fetched at layer 0), which the function
+    /// for a colour of `LoweringInputs::arrayed_fetches`, fetched at the drawn layer), which the function
     /// fetches as `texels` at the integer part of its `FragCoord` (and its `SampleId`). No
     /// descriptor holds the attachment.
     /// The function states `RuntimeFact::FramebufferFetch` for the color, and its fetches are

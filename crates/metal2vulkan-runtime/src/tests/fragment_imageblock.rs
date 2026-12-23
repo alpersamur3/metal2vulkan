@@ -427,6 +427,306 @@ mod on_device {
         });
     }
 
+    /// A layered pass's programmable blending (the window's shadow, whose set failed with
+    /// `needs pipeline input: RenderTargetArrayIndex`): every sample of every layer of two
+    /// four-sample 2D array attachments is given its own contents, and a fragment function then
+    /// fetches both colors and writes a value that is not linear in them. Each layer resolves to
+    /// the mean of its own samples' results, with the layer selected by the vertex function's index
+    /// (amplification 1) or by the amplification's offset (2). Color 1 holds in its second channel
+    /// the `[[render_target_array_index]]` the fragment function declares, the layer drawn.
+    #[test]
+    fn a_fetch_from_an_array_attachment_reads_the_drawn_layer() {
+        const LAYERED: &str = r#"
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+target triple = "air64_v28-apple-macosx26.0.0"
+
+define <{ <4 x float>, i32 }> @layered_vertex(i32 %0, i32 %1) {
+  %3 = and i32 %0, 1
+  %4 = shl i32 %3, 2
+  %5 = add i32 %4, -1
+  %6 = sitofp i32 %5 to float
+  %7 = lshr i32 %0, 1
+  %8 = shl i32 %7, 2
+  %9 = add i32 %8, -1
+  %10 = sitofp i32 %9 to float
+  %11 = insertelement <4 x float> <float 0.000000e+00, float 0.000000e+00, float 0.000000e+00, float 1.000000e+00>, float %6, i32 0
+  %12 = insertelement <4 x float> %11, float %10, i32 1
+  %13 = insertvalue <{ <4 x float>, i32 }> undef, <4 x float> %12, 0
+  %14 = insertvalue <{ <4 x float>, i32 }> %13, i32 %1, 1
+  ret <{ <4 x float>, i32 }> %14
+}
+
+define <{ float, <2 x float> }> @init_fragment(<4 x float> %0, i32 %1, i32 %2) {
+  %4 = shl i32 %2, 2
+  %5 = add i32 %4, %1
+  %6 = uitofp i32 %5 to float
+  %7 = fmul float %6, 0x3FB0101020000000
+  %8 = uitofp i32 %2 to float
+  %9 = fmul float %8, 5.000000e-01
+  %10 = uitofp i32 %1 to float
+  %11 = fmul float %10, 1.250000e-01
+  %12 = fadd float %9, %11
+  %13 = insertelement <2 x float> zeroinitializer, float %12, i32 0
+  %14 = insertvalue <{ float, <2 x float> }> undef, float %7, 0
+  %15 = insertvalue <{ float, <2 x float> }> %14, <2 x float> %13, 1
+  ret <{ float, <2 x float> }> %15
+}
+
+define <{ float, <2 x float> }> @blend_fragment(<4 x float> %0, i32 %1, float %2, <2 x float> %3) {
+  %5 = extractelement <2 x float> %3, i32 0
+  %6 = fmul float %5, %5
+  %7 = fmul float %6, 5.000000e-01
+  %8 = fmul float %2, 2.500000e-01
+  %9 = fadd float %7, %8
+  %10 = uitofp i32 %1 to float
+  %11 = fmul float %10, 5.000000e-01
+  %12 = insertelement <2 x float> %3, float %11, i32 1
+  %13 = insertvalue <{ float, <2 x float> }> undef, float %9, 0
+  %14 = insertvalue <{ float, <2 x float> }> %13, <2 x float> %12, 1
+  ret <{ float, <2 x float> }> %14
+}
+
+!llvm.module.flags = !{!0, !1, !2, !3, !4, !5, !6, !7, !8}
+!air.vertex = !{!9}
+!air.fragment = !{!16, !23}
+!0 = !{i32 2, !"SDK Version", [2 x i32] [i32 27, i32 2]}
+!1 = !{i32 1, !"wchar_size", i32 4}
+!2 = !{i32 7, !"frame-pointer", i32 2}
+!3 = !{i32 7, !"air.max_device_buffers", i32 31}
+!4 = !{i32 7, !"air.max_constant_buffers", i32 31}
+!5 = !{i32 7, !"air.max_threadgroup_buffers", i32 31}
+!6 = !{i32 7, !"air.max_textures", i32 128}
+!7 = !{i32 7, !"air.max_read_write_textures", i32 8}
+!8 = !{i32 7, !"air.max_samplers", i32 16}
+!9 = !{ptr @layered_vertex, !10, !13}
+!10 = !{!11, !12}
+!11 = !{!"air.position", !"air.arg_type_name", !"float4", !"air.arg_name", !"position"}
+!12 = !{!"air.render_target_array_index", !"air.arg_type_name", !"uint", !"air.arg_name", !"layer"}
+!13 = !{!14, !15}
+!14 = !{i32 0, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"vid"}
+!15 = !{i32 1, !"air.instance_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"iid"}
+!16 = !{ptr @init_fragment, !17, !20}
+!17 = !{!18, !19}
+!18 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float"}
+!19 = !{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"float2"}
+!20 = !{!21, !22, !26}
+!21 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"position"}
+!22 = !{i32 1, !"air.sample_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"sample"}
+!23 = !{ptr @blend_fragment, !17, !24}
+!24 = !{!21, !25, !27, !28}
+!25 = !{i32 1, !"air.render_target_array_index", !"air.arg_type_name", !"uint", !"air.arg_name", !"layer"}
+!26 = !{i32 2, !"air.render_target_array_index", !"air.arg_type_name", !"uint", !"air.arg_name", !"layer"}
+!27 = !{i32 2, !"air.render_target", i32 0, !"air.arg_type_name", !"float"}
+!28 = !{i32 3, !"air.render_target", i32 1, !"air.arg_type_name", !"float2"}
+"#;
+        let library = match llvm_assemble_text(LAYERED) {
+            Ok(bitcode) => Library::from_air(&bitcode).expect("the library"),
+            Err(AssembleError::Missing(why)) => {
+                eprintln!("SKIPPED: {why}");
+                return;
+            }
+            Err(error) => panic!("{error:?}"),
+        };
+        let function = |name: &str| {
+            StageSource::Function(FunctionDescriptor::new(
+                library.function(name).expect("the function"),
+            ))
+        };
+        let pipeline = |fragment: &str, amp: u32| {
+            let mut d = RenderPipelineDescriptor::new(function("layered_vertex"));
+            d.fragment = Some(function(fragment));
+            d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::R8Unorm));
+            d.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RG16Float));
+            d.input_primitive_topology = metal2vulkan::metal::PrimitiveTopologyClass::Triangle;
+            d.raster_sample_count = 4;
+            d.max_vertex_amplification_count = amp;
+            d
+        };
+        each_device("a fetch in a layered pass", |name, _, device| {
+            device
+                .grant_indices(IndexClass::Texture, 4096, 16)
+                .expect("indices");
+            let init = state(name, &device, &pipeline("init_fragment", 1));
+            for (case, amp) in [1u32, 2].into_iter().enumerate() {
+                let blend = state(name, &device, &pipeline("blend_fragment", amp));
+                let base = 4096 + 4 * case as u32;
+                let many = |format: PixelFormat, index: u32| {
+                    let mut d = TextureDescriptor::new(
+                        TextureType::Type2DMultisampleArray,
+                        format,
+                        SIDE,
+                        SIDE,
+                    );
+                    d.sample_count = 4;
+                    d.array_length = 2;
+                    d.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+                    d.storage_mode = StorageMode::Private;
+                    (device.new_texture(&d, Some(index))).unwrap_or_else(|e| panic!("{format:?}: {e}"))
+                };
+                let colors = [
+                    many(PixelFormat::R8Unorm, base),
+                    many(PixelFormat::RG16Float, base + 1),
+                ];
+                let resolved = [(PixelFormat::R8Unorm, base + 2), (PixelFormat::RG16Float, base + 3)]
+                    .map(|(format, index)| {
+                        texture(
+                            &device,
+                            (TextureType::Type2DArray, format),
+                            TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
+                            index,
+                        )
+                    });
+                let mut pass = RenderPassDescriptor::default();
+                for at in 0..2 {
+                    let c = &mut pass.color_attachments[at];
+                    c.texture = Some(colors[at].clone());
+                    c.load_action = LoadAction::Clear;
+                    c.store_action = StoreAction::MultisampleResolve;
+                    c.resolve_texture = Some(resolved[at].clone());
+                }
+                pass.render_target_array_length = 2;
+                let queue = device.new_command_queue(4).expect("a queue");
+                let command = queue.command_buffer().expect("a command buffer");
+                let mut encoder = (command.render_command_encoder(&pass))
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let set = |r: Result<(), crate::Error>| {
+                    r.unwrap_or_else(|e| panic!("{name}: amplification {amp}: {e}"))
+                };
+                set(encoder.set_render_pipeline_state(&init));
+                set(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 2, 0));
+                set(encoder.set_render_pipeline_state(&blend));
+                if amp == 2 {
+                    encoder.set_vertex_amplification(2, &[[0, 0], [1, 0]]);
+                }
+                // By the vertex function's index, two instances; by the amplification, one.
+                set(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3 - amp, 0));
+                encoder.end_encoding();
+                run(name, &command);
+
+                for layer in 0..2u32 {
+                    let results: Vec<f32> = (0..4)
+                        .map(|sample| {
+                            let before = ((sample + 4 * layer) * 16) as f32 / 255.0;
+                            let x = layer as f32 * 0.5 + sample as f32 * 0.125;
+                            ((x * x * 0.5 + before * 0.25) * 255.0).round() / 255.0
+                        })
+                        .collect();
+                    let want = results.iter().sum::<f32>() / 4.0;
+                    let mut bytes = vec![0; (SIDE * SIDE) as usize];
+                    let region = Region {
+                        origin: [0; 3],
+                        size: [SIDE, SIDE, 1],
+                    };
+                    (resolved[0].get_bytes(
+                        &mut bytes,
+                        u64::from(SIDE),
+                        u64::from(SIDE * SIDE),
+                        region,
+                        0,
+                        layer,
+                    ))
+                    .expect("get_bytes");
+                    for &got in &bytes {
+                        let got = f32::from(got) / 255.0;
+                        assert!(
+                            (got - want).abs() < 1.5 / 255.0,
+                            "{name}: amplification {amp} layer {layer}: color 0 {got}, not {want}"
+                        );
+                    }
+                    let want = [layer as f32 * 0.5 + 0.1875, layer as f32 * 0.5];
+                    for texel in halves(&resolved[1], layer, 2).chunks_exact(2) {
+                        assert_eq!(texel, want, "{name}: amplification {amp} layer {layer}: color 1");
+                    }
+                }
+                println!("{name}: amplification {amp}: each layer's samples blended from its own");
+            }
+        });
+    }
+
+    /// The window's shadow (kit 65's rows: `v=vsMeshShadowCaster
+    /// f=fsMeshShadowCasterProgrammableBlending s4 c10`, `needs pipeline input:
+    /// RenderTargetArrayIndex` at its set): CoreRE's own pair, set in a layered pass of
+    /// four-sample 2D array attachments, the fragment function fetching color 1.
+    #[test]
+    fn corere_mesh_shadow_caster_is_set_in_its_layered_pass() {
+        let Ok(path) = std::env::var("METAL2VULKAN_CORERE_METALLIB") else {
+            return;
+        };
+        let library =
+            Library::parse(&std::fs::read(path).expect("the metallib")).expect("the library");
+        fn options() -> DeviceOptions {
+            DeviceOptions {
+                described: Some(|_| {
+                    let text = include_str!("../../../metal2vulkan/src/tests/turnip_a830.json");
+                    metal2vulkan::device::DeviceDescription::from_khronos_json(text, None)
+                        .expect("profile parses")
+                }),
+                ..DeviceOptions::default()
+            }
+        }
+        each_device_with("mesh shadow caster", options, |name, _, device| {
+            device.grant_indices(IndexClass::Sampler, 2048, 16).expect("sampler indices");
+            device.grant_indices(IndexClass::Texture, 4096, 64).expect("texture indices");
+            let mut index = 4096;
+            let mut failed = Vec::new();
+            for amp in [1u32, 2] {
+                let function = |n: &str| {
+                    let f = library.function(n).expect("the function");
+                    let constants = f.function_constants_dictionary().expect("constants");
+                    let mut fd = FunctionDescriptor::new(f);
+                    for (name, c) in constants {
+                        let ty = c.data_type();
+                        let len = if ty == DataType::Bool { 1 } else { 4 };
+                        (fd.constants.by_name).insert(name, FunctionConstantValue::new(ty, vec![0u8; len]));
+                    }
+                    fd.specialized = true;
+                    StageSource::Function(fd)
+                };
+                let mut d = RenderPipelineDescriptor::new(function("vsMeshShadowCaster"));
+                d.fragment = Some(function("fsMeshShadowCasterProgrammableBlending"));
+                d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::R8Unorm));
+                d.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RG16Float));
+                d.input_primitive_topology = metal2vulkan::metal::PrimitiveTopologyClass::Triangle;
+                d.raster_sample_count = 4;
+                d.max_vertex_amplification_count = amp;
+                let mut v = VertexDescriptor::new();
+                v.attributes.insert(0, VertexAttributeDescriptor::new(VertexFormat::Float3, 0, 1));
+                v.layouts.insert(1, VertexBufferLayoutDescriptor::new(Some(12)));
+                d.vertex_descriptor = Some(v);
+                let number = |samplers: &[crate::NumberedSampler]| {
+                    Ok((0..samplers.len()).map(|at| 2048 + at as u32).collect())
+                };
+                let state = device
+                    .new_render_pipeline_state(&d, number)
+                    .and_then(|s| s.finish_pipeline().map(|()| s))
+                    .unwrap_or_else(|e| panic!("{name}: amp {amp}: create: {e}"));
+                for layers in [1u32, 2] {
+                    let mut target = |format: PixelFormat| {
+                        let mut t = TextureDescriptor::new(TextureType::Type2DMultisampleArray, format, 64, 64);
+                        t.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
+                        t.storage_mode = StorageMode::Private;
+                        t.sample_count = 4;
+                        t.array_length = layers;
+                        index += 1;
+                        device.new_texture(&t, Some(index)).expect("a target")
+                    };
+                    let mut pass = RenderPassDescriptor::default();
+                    pass.color_attachments[0].texture = Some(target(PixelFormat::R8Unorm));
+                    pass.color_attachments[1].texture = Some(target(PixelFormat::RG16Float));
+                    pass.render_target_array_length = if layers > 1 { layers } else { 0 };
+                    let queue = device.new_command_queue(4).expect("a queue");
+                    let command = queue.command_buffer().expect("a command buffer");
+                    let mut encoder = command.render_command_encoder(&pass).expect("an encoder");
+                    if let Err(e) = encoder.set_render_pipeline_state(&state) {
+                        failed.push(format!("amp {amp} layers {layers}: {e}"));
+                    }
+                    encoder.end_encoding();
+                }
+            }
+            assert!(failed.is_empty(), "{name}: {failed:#?}");
+        });
+    }
+
     /// CoreRE's window breakthrough pipelines made through the runtime, the translator reading the
     /// Galaxy S25's Turnip (`turnip_a830.json`), where `METAL2VULKAN_CORERE_METALLIB` names CoreRE's
     /// metallib (not part of the tree): each vertex amplification, depth format, mask format and

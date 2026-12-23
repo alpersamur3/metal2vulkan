@@ -5029,8 +5029,8 @@ impl RenderCommandEncoder {
         // Each colour attachment the fragment function reads (`[[color(n)]]`), through its
         // texture's second element at the fragment's own pixel: a 2D texture (a 2D multisample
         // one in a multisampled pass), or a 2D array texture (a multisampled one) the function
-        // fetches at layer 0 (`Draws::arrays`) where the pass renders one layer, whose first level
-        // and layer the pass renders, which a shader reaches and the device reads attachments
+        // fetches at the drawn layer (`Draws::arrays`), whose first level and layer the pass
+        // renders, which a shader reaches and the device reads attachments
         // through, and whose image no other attachment of the pass shares (a surface's planes
         // share one hazard id). An `RGB10A8_2P_XR10` attachment's own alpha plane
         // (`Pass::planes`) shares its texture's hazard id and not the image the read reaches, its
@@ -5078,14 +5078,12 @@ impl RenderCommandEncoder {
                 .filter(|p| p.texture.hazard_id() == hazard)
                 .count();
             let arrayed = draws.arrays & 1 << color != 0;
-            let amplified = (self.pipeline.as_ref()).is_some_and(|s| s.amplification() > 1);
             let shaped = match texture.descriptor().texture_type {
                 crate::TextureType::Type2D | crate::TextureType::Type2DMultisample => !arrayed,
+                // The function reads its pixel's drawn layer of the second element's array view,
+                // which holds the layers as the pass renders them.
                 crate::TextureType::Type2DArray | crate::TextureType::Type2DMultisampleArray => {
-                    // An amplified state's function reads its pixel's layer (`Draws::arrays` with
-                    // `VariantKey::amplification_draws`), which the second element's array view
-                    // holds as the pass renders it.
-                    arrayed && (a.layers == 1 || (amplified && a.layers <= 2))
+                    arrayed
                 }
                 _ => false,
             };
@@ -5094,7 +5092,7 @@ impl RenderCommandEncoder {
                     texture.descriptor().texture_type,
                     crate::TextureType::Type2DArray | crate::TextureType::Type2DMultisampleArray
                 );
-                return fetched(match array_texture && arrayed && a.layers != 1 {
+                return fetched(match array_texture && a.layers != 1 {
                     true => DrawKind::FetchedLayers,
                     false => DrawKind::FetchedType,
                 });

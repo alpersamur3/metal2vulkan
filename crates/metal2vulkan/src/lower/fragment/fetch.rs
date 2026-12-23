@@ -103,7 +103,7 @@ pub(super) fn sample(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResu
 
 /// The invocation's pixel, a `uvec2` from the integer part of `FragCoord.xy` (the pixel's
 /// center, single-sampled): the texel a fetch of the attachment's pushed texture reads; where
-/// `layered`, a `uvec3` of it and layer 0, the texel of an arrayed element.
+/// `layered`, a `uvec3` of it and the drawn layer, the texel of an arrayed element.
 pub(super) fn pixel(
     cx: &mut EmitCx<'_>,
     fb: &mut FunctionBuilder<'_>,
@@ -128,8 +128,8 @@ pub(super) fn pixel(
         return fb.composite_construct(uvec2, &[x, y]);
     }
     let uvec3 = fb.module().ty(SType::Vector { elem: u32_, len: 3 })?;
-    // The layer the primitive renders, where the function is the amplification draws variant's;
-    // else layer 0.
+    // The layer the primitive renders (`stage_io::fetch_layer`); 0 on a profile that declares no
+    // fragment `Layer`, whose passes render one.
     let layer = match cx.plan.families.fragment.fetch_layer {
         Some(object) => {
             let global = stage_io::object_global(cx, object)?;
